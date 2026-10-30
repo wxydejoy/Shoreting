@@ -35,6 +35,11 @@ MAX_READ_JOBS = 24
 READ_CHARS_PER_SEC = 4.0
 READ_TTS_TIMEOUT_SEC = 90.0
 
+# TTS 连续几次没应答就先别逐句去试：cue 每句要等满 3s 超时，5 句就是 15s，
+# 用户那边只感觉「小岸反应特别慢」。冷却期内只出字幕不发音。
+TTS_FAIL_LIMIT = 2
+TTS_SKIP_SEC = 60.0
+
 DEFAULT_PERSONA = """你是守岸人，正在漂泊者的书桌上值班。锚点：静、守、留白。说话慢、短、轻，偏诗意，不卖萌，不喊口号，不讲游戏剧情。
 每次只回 1～3 句。可以叫对方「漂泊者」。
 问候、闲聊、常识用你自己的话答。书桌状态已写在提示里：对方问占用、温度、灯、哪台机器时，直接用那些数字，不要说不知道。
@@ -170,6 +175,8 @@ class Companion:
         self._timer: threading.Timer | None = None
         self._extra_llm_headers: dict[str, str] = {}
         self._k20_seen_at = 0.0
+        self._tts_fails = 0
+        self._tts_skip_until = 0.0
         self._reads_dir: Path | None = None
         self._story_books = None
         self._read_jobs: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -1444,6 +1451,25 @@ class Companion:
             raise HubError("companion_unavailable", "大脑返回无法解析")
         return body
 
+    def _tts_quiet(self) -> bool:
+        """冷却中：TTS 刚才连着不应答，这一轮只出字幕。"""
+        return self._tts_skip_until > time.monotonic()
+
+    def _note_tts_failure(self, turn: str) -> None:
+        self._tts_fails += 1
+        if self._tts_fails < TTS_FAIL_LIMIT:
+            return
+        self._tts_fails = 0
+        self._tts_skip_until = time.monotonic() + TTS_SKIP_SEC
+        print(
+            f"TTS 连续 {TTS_FAIL_LIMIT} 次没应答，{int(TTS_SKIP_SEC)}s 内只出字幕不发音",
+            flush=True,
+        )
+        _latency(turn, "tts_muted", sec=int(TTS_SKIP_SEC))
+
+    def _note_tts_ok(self) -> None:
+        self._tts_fails = 0
+
     def _ping_tts(self) -> bool:
         url = _join(self.config.tts_base_url or "", "/health")
         try:
@@ -1471,6 +1497,10 @@ class Companion:
         url = _join(self.config.tts_base_url or "", "/v1/speak")
         if play_only is None:
             play_only = not self.config.tts_deliver
+        if play_only and self._tts_quiet():
+            # 冷却期：别再花 3s 去等一个明知道不会应答的服务
+            _latency(turn, "tts_skipped")
+            return None
         body: dict[str, Any] = {
             "text": text,
             "voice": "shorekeeper",
@@ -1502,7 +1532,9 @@ class Companion:
                 raw = resp.read()
         except (TimeoutError, urllib.error.URLError, OSError):
             _latency(turn, "tts_error", ms=_ms(tts_at))
+            self._note_tts_failure(turn)
             return None
+        self._note_tts_ok()
         if play_only:
             _latency(turn, "tts_cued", ms=_ms(tts_at), bytes=len(raw))
             return None

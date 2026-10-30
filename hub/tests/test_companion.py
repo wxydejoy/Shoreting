@@ -1280,6 +1280,50 @@ class CompanionProtocolTest(unittest.TestCase):
         self.assertIsNone(result["body"]["audio_id"])
         self.assertFalse(any(url.endswith("/v1/speak") for url in seen))
 
+    def test_tts_outage_stops_cueing_after_two_failures(self) -> None:
+        """TTS 挂了别每句都去等 3s 超时：连挂两次就只出字幕，回复别被拖十几秒。"""
+        speaks: list[str] = []
+
+        def fake(req: Request, timeout: object = None):
+            url = req.get_full_url()
+            if url.endswith("/api/tags") or url.endswith("/health") or url.endswith("/v1/stop"):
+                return _FakeResp({"ok": True, "ready": True, "models": []})
+            if url.endswith("/api/chat"):
+                blob = "".join(
+                    json.dumps({"message": {"content": line}, "done": False}) + "\n"
+                    for line in ["第一句。", "第二句。", "第三句。", "第四句。"]
+                ) + json.dumps({"done": True}) + "\n"
+                return _FakeLineResp(blob.encode("utf-8"))
+            if url.endswith("/v1/speak"):
+                speaks.append("x")
+                raise URLError("connection refused")
+            raise AssertionError(url)
+
+        self.hub.companion.configure(
+            parse_config(
+                {
+                    "name": "study",
+                    "token": "secret-token-value",
+                    "companion": {
+                        "enabled": True,
+                        "llm": {
+                            "base_url": "http://127.0.0.1:9",
+                            "model": "qwen3.5:4b",
+                            "timeout_sec": 2,
+                        },
+                        "tts": {"base_url": "http://127.0.0.1:9"},
+                    },
+                    "devices": [],
+                }
+            ).companion
+        )
+        with patch("dock_hub.companion.urllib.request.urlopen", fake):
+            status, body = self._request("POST", "/v1/companion/chat", {"text": "说点什么。"})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["text"], "第一句。第二句。第三句。第四句。")
+        # 连挂两次后进入冷却：后面两句不再向 TTS 发请求
+        self.assertEqual(len(speaks), 2)
+
     def test_stream_cues_each_sentence(self) -> None:
         spoken: list[str] = []
 
