@@ -19,6 +19,8 @@ data class Snapshot(
     val media: MediaInfo? = null,
     val companion: CompanionStatus? = null,
     val devices: List<HubDevice> = emptyList(),
+    /** Hub 的状态版本号；旧版 Hub 没有这个字段，就用不了长轮询。 */
+    val seq: Int? = null,
 )
 
 @Serializable
