@@ -264,6 +264,7 @@ class WakeWordService : Service() {
         var skipUntil = 0L
         var lastEmitted = ""
         var gate = UtteranceGate()
+        var partial = StablePartial()
 
         while (running) {
             if (micGap) {
@@ -301,6 +302,7 @@ class WakeWordService : Service() {
                     asrAt = 0L
                     loggedPartial = false
                     gate = UtteranceGate()
+                    partial = StablePartial()
                 }
                 if (now < skipUntil) continue
                 processedMs += dtMs
@@ -313,18 +315,22 @@ class WakeWordService : Service() {
                     recognizer.decode(stream)
                 }
                 val text = AsrModels.display(recognizer.getResult(stream).text)
-                if (text.isNotBlank() && text != lastEmitted) {
-                    lastEmitted = text
+                if (text.isNotBlank()) {
                     gate.noteHeard()
-                    if (!loggedPartial) {
-                        loggedPartial = true
-                        HelmLatency.log(
-                            currentTurn,
-                            "asr_partial",
-                            "ms=${now - asrAt} chars=${text.length}",
-                        )
+                    lastEmitted = text
+                    // 只往后长 + 节流：字幕别抖，也别一句话重组十几次主屏
+                    val fresh = partial.offer(text, now)
+                    if (fresh != null) {
+                        if (!loggedPartial) {
+                            loggedPartial = true
+                            HelmLatency.log(
+                                currentTurn,
+                                "asr_partial",
+                                "ms=${now - asrAt} chars=${fresh.length}",
+                            )
+                        }
+                        emitTranscript(fresh, settled = false)
                     }
-                    emitTranscript(text, settled = false)
                 }
                 gate.onAudio(audioRms(samples), dtMs)
                 val reason = gate.shouldStop(processedMs)
