@@ -56,6 +56,10 @@ DEFAULT_PERSONA = """你是守岸人，正在漂泊者的书桌上值班。锚�
 对方要倒计时时：ACTION: timer.<1-120分钟>。
 对方要记住一句口令时（例如「以后我说开黑就启动无畏契约」「记住打游戏就是打瓦」），口头答应即可，不要编造新程序。"""
 
+class _TurnCancelled(Exception):
+    """这一轮已经被下一轮顶掉。别再写字幕、别再进记忆。"""
+
+
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _ACTION_RE = re.compile(r"^\s*ACTION:\s*\S+\s*$", re.MULTILINE)
 _ACTION_PARSE = re.compile(r"^\s*ACTION:\s*(\S+?)\.(on|off|run)\s*$", re.IGNORECASE | re.MULTILINE)
@@ -157,6 +161,8 @@ class Companion:
         self._speaking = False
         self._seq = 0
         self._lock = threading.Lock()
+        # 在飞那一轮的取消令牌：新一轮进来就 set，旧的流式循环立刻收手
+        self._turn_cancel = threading.Event()
         self._clips: OrderedDict[str, bytes] = OrderedDict()
         self._skills: list[dict[str, str]] = []
         self._run_skill = None
@@ -247,6 +253,21 @@ class Companion:
         self._ready_at = now
         return self._ready
 
+    def _begin_turn(self) -> tuple[int, threading.Event]:
+        """开新一轮，顺便把还在想的那一轮顶掉。
+
+        安卓重试、连着说两句话都会让两条 chat 并行：旧的那条不但继续烧
+        模型额度，回复回来还会抢字幕、抢记忆。seq 只能挡住「已经生成完」的
+        那一步，流式途中的句子仍在往外 cue，所以额外给每轮发一个取消令牌。
+        """
+        with self._lock:
+            self._seq += 1
+            seq = self._seq
+            self._turn_cancel.set()
+            cancel = threading.Event()
+            self._turn_cancel = cancel
+        return seq, cancel
+
     def chat(self, body: dict[str, Any], facts: str) -> dict[str, Any]:
         if not self.config.enabled:
             raise HubError("not_found", "未开启桌面伴侣")
@@ -259,9 +280,7 @@ class Companion:
         turn = _turn_id(body)
         started = time.monotonic()
         _latency(turn, "chat_recv", chars=len(heard))
-        with self._lock:
-            self._seq += 1
-            seq = self._seq
+        seq, cancel = self._begin_turn()
         self._stop_tts()
         taught = self._remember_skill(text)
         if taught or is_teach_attempt(text):
@@ -302,9 +321,15 @@ class Companion:
         cue_as_we_go = bool(self.config.tts_base_url) and not self.config.tts_deliver
         try:
             if cue_as_we_go:
-                raw = self._stream_and_cue(messages, turn, seq)
+                raw = self._stream_and_cue(messages, turn, seq, cancel)
             else:
                 raw = self._complete(messages)
+            if cancel.is_set():
+                raise _TurnCancelled()
+        except _TurnCancelled:
+            _latency(turn, "barge_in", ms=_ms(llm_at))
+            self._record_turn(turn, heard, "", _ms(started), [], "被下一轮顶掉")
+            return {"text": "", "audio_id": None}
         except HubError as exc:
             _latency(turn, "ollama_error", ms=_ms(llm_at))
             self._record_turn(turn, heard, "", _ms(started), [], exc.message)
@@ -409,6 +434,7 @@ class Companion:
         with self._lock:
             self._seq += 1
             self._speaking = False
+            self._turn_cancel.set()
         self._cancel_running_reads()
         self._stop_tts()
         _latency("-", "stop")
@@ -1302,7 +1328,13 @@ class Companion:
             raise HubError("companion_unavailable", "大脑返回无法解析")
         return str(message.get("content") or "")
 
-    def _stream_and_cue(self, messages: list[dict[str, str]], turn: str, seq: int) -> str:
+    def _stream_and_cue(
+        self,
+        messages: list[dict[str, str]],
+        turn: str,
+        seq: int,
+        cancel: threading.Event | None = None,
+    ) -> str:
         openai = openai_mode(self.config)
         path = "/chat/completions" if openai else "/api/chat"
         accept = "text/event-stream" if openai else "application/x-ndjson"
@@ -1321,6 +1353,8 @@ class Companion:
                 if not (200 <= resp.status < 300):
                     raise HubError("companion_unavailable", "大脑拒绝请求")
                 for raw_line in resp:
+                    if cancel is not None and cancel.is_set():
+                        raise _TurnCancelled()
                     line = raw_line.decode("utf-8", errors="replace").strip()
                     if not line:
                         continue
