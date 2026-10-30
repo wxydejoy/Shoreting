@@ -292,23 +292,34 @@ def make_handler(hub: DockHub) -> type[BaseHTTPRequestHandler]:
                     return unquote(value.strip())
             return ""
 
+        def _token_ok(self, got: str) -> bool:
+            """唯一的口令比较入口：常量时间，且不在长度不等时短路。"""
+            if not got:
+                return False
+            try:
+                return hmac.compare_digest(got.encode("utf-8"), hub.config.token.encode("utf-8"))
+            except (UnicodeError, TypeError):
+                return False
+
+        def _bearer_value(self) -> str:
+            header = self.headers.get("Authorization") or self.headers.get("authorization") or ""
+            value = header.strip()
+            if value.lower().startswith("bearer "):
+                return value[7:].strip()
+            return ""
+
+        def _bearer_ok(self) -> bool:
+            return self._token_ok(self._bearer_value())
+
         def _chats_ok(self) -> bool:
             if is_local_client(self.client_address):
                 return True
-            expected = hub.config.token
-            header = self.headers.get("Authorization") or self.headers.get("authorization") or ""
-            bearer = header.strip()
-            if bearer.lower().startswith("bearer "):
-                got = bearer[7:].strip()
-                if got and hmac.compare_digest(got, expected):
-                    return True
-            cookie = self._cookie("helm_chats")
-            return bool(cookie) and hmac.compare_digest(cookie, expected)
+            if self._bearer_ok():
+                return True
+            return self._token_ok(self._cookie("helm_chats"))
 
         def _require_auth(self) -> None:
-            header = self.headers.get("Authorization") or self.headers.get("authorization") or ""
-            expected = f"Bearer {hub.config.token}"
-            if header.strip() != expected:
+            if not self._bearer_ok():
                 raise HubError("unauthorized", "Token 不正确")
 
         def _story_ok(self) -> None:

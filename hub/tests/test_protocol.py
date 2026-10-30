@@ -82,6 +82,18 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(status, 401)
         self.assertEqual(body["error"]["code"], "unauthorized")
 
+    def test_snapshot_rejects_wrong_token_of_same_length(self) -> None:
+        # 常量时间比较不能因为长度相同就放松；错误口令一律 401
+        status, body = self._request("GET", "/v1/snapshot", token="secret-token-valuX")
+        self.assertEqual(status, 401)
+        self.assertEqual(body["error"]["code"], "unauthorized")
+
+    def test_snapshot_rejects_non_ascii_token(self) -> None:
+        # 非 ASCII 口令曾经会让 compare_digest 抛 TypeError 直接 500，必须稳定 401
+        status, body = self._request("GET", "/v1/snapshot", token="sécret-token-value")
+        self.assertEqual(status, 401)
+        self.assertEqual(body["error"]["code"], "unauthorized")
+
     def test_snapshot_keeps_actions_when_logged_out(self) -> None:
         status, body = self._request("GET", "/v1/snapshot")
         self.assertEqual(status, 200)
