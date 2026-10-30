@@ -27,7 +27,13 @@ class _StorySpeaker:
         self._companion.begin_story_audio()
 from dock_hub.config import DeviceConfig, HubConfig, MediaConfig, MiniLinkConfig, PcConfig, PropConfig, TemperatureConfig, default_config_path
 from dock_hub.errors import HubError
-from dock_hub.launch import launch, launch_exists, launch_running, running_image_names
+from dock_hub.launch import (
+    invalidate_running_cache,
+    launch,
+    launch_exists,
+    launch_running,
+    running_image_names,
+)
 from dock_hub.ledstrip import apply_config, percent_to_raw, raw_to_percent, read_config
 from dock_hub.pc import PcSampler, utc_now
 from dock_hub.media import MEDIA_ACTIONS, MediaSession
@@ -570,6 +576,7 @@ class DockHub:
                 self._probe_launch(cfg)
             else:
                 launch(cfg)
+                invalidate_running_cache()
         except HubError:
             raise
         except Exception as exc:
