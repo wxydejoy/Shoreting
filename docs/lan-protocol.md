@@ -39,6 +39,7 @@ Hub 用配置文件**白名单**暴露米家设备和可启动的程序。没写
 | 版本 | URL 前缀 `/v1`，JSON 里同时带 `"protocol": 1` |
 | 时间 | ISO-8601 UTC，例如 `2026-08-15T15:30:01Z` |
 | 数字 | JSON number；温度保留一位小数即可 |
+| 缓存 | `/v1` 与页面一律 `Cache-Control: no-store`；只有 `/assets/*.css|js` 带 `ETag` 与 `max-age=3600`，可回 `304` |
 
 Hub 必须在启动时打印本机局域网 IP 和端口，方便在安卓里填写，例如：
 
