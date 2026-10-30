@@ -45,6 +45,7 @@ import cn.weiekko.dock.data.snap
 import cn.weiekko.dock.data.toWinApp
 import cn.weiekko.dock.media.PhoneMedia
 import cn.weiekko.dock.power.ScreenCommand
+import cn.weiekko.dock.voice.AsrHotwords
 import cn.weiekko.dock.voice.CompanionVoice
 import cn.weiekko.dock.voice.HelmLatency
 import kotlinx.coroutines.CancellationException
@@ -1137,6 +1138,9 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
                     .map { it.toWinApp() }
                 noteHubUp()
                 noteDeskPc(snapshot.pc?.online)
+                // 设备名进 ASR 热词：主屏上叫什么，嘴上就该听得懂什么。
+                // 词表变了语音服务会在下一句之间重装识别器，这里只管喂名字。
+                AsrHotwords.setExtra(snapshot.devices.map { it.name })
                 _ui.update {
                     it.copy(
                         snapshot = snapshot,
