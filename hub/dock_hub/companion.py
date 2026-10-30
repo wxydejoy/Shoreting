@@ -1219,6 +1219,15 @@ class Companion:
         self._reads_dir.mkdir(parents=True, exist_ok=True)
         (self._reads_dir / f"{ident}.wav").write_bytes(wav)
 
+    def _tts_headers(self, *, accept: str = "application/json", content_type: str | None = None) -> dict[str, str]:
+        headers = {"Accept": accept}
+        if content_type:
+            headers["Content-Type"] = content_type
+        token = (getattr(self.config, "tts_token", None) or "").strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
+
     def _stop_tts(self) -> None:
         if not self.config.tts_base_url:
             return
@@ -1227,7 +1236,7 @@ class Companion:
             url,
             data=b"{}",
             method="POST",
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            headers=self._tts_headers(content_type="application/json"),
         )
         try:
             with urllib.request.urlopen(req, timeout=0.8) as resp:
@@ -1447,7 +1456,7 @@ class Companion:
     def _ping_tts(self) -> bool:
         url = _join(self.config.tts_base_url or "", "/health")
         try:
-            req = urllib.request.Request(url, method="GET")
+            req = urllib.request.Request(url, method="GET", headers=self._tts_headers())
             with urllib.request.urlopen(req, timeout=0.4) as resp:
                 if not (200 <= resp.status < 300):
                     return False
@@ -1494,7 +1503,7 @@ class Companion:
             url,
             data=payload,
             method="POST",
-            headers={"Content-Type": "application/json", "Accept": accept},
+            headers=self._tts_headers(accept=accept, content_type="application/json"),
         )
         tts_at = time.monotonic()
         try:
