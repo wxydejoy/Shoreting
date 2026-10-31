@@ -174,7 +174,11 @@ class CompanionReply:
 
 
 class Companion:
-    def __init__(self, config: CompanionConfig | None) -> None:
+    def __init__(
+        self,
+        config: CompanionConfig | None,
+        timer_hook: Callable[[bool], None] | None = None,
+    ) -> None:
         self.config = config or CompanionConfig(enabled=False)
         self.tts = Tts.from_config(self.config, log=_latency)
         self._ready = False
@@ -195,7 +199,7 @@ class Companion:
         self._chat_log: ChatLog | None = None
         self._recent: deque[tuple[str, str]] = deque(maxlen=5)
         self._timer: threading.Timer | None = None
-        self.timers = TimerBoard()
+        self.timers = TimerBoard(timer_hook)
         self._extra_llm_headers: dict[str, str] = {}
         self._k20_seen_at = 0.0
         self._story_books = None

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 from typing import Any
@@ -22,6 +23,18 @@ def raw_to_percent(raw: int) -> int:
     if raw <= 0:
         return 0
     return max(1, min(100, round(raw * 100 / 255)))
+
+
+_HEX_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
+
+
+def hex_to_rgb(value: str) -> tuple[int, int, int]:
+    """`#7A5CFF` / `7a5cff` → (122, 92, 255)。写错就拒，别把灯调出个意外色。"""
+    match = _HEX_RE.match((value or "").strip())
+    if not match:
+        raise HubError("bad_request", "颜色要写 #RRGGBB")
+    hexed = match.group(1)
+    return int(hexed[0:2], 16), int(hexed[2:4], 16), int(hexed[4:6], 16)
 
 
 def _join(base_url: str, path: str) -> str:

@@ -341,6 +341,15 @@ class CalendarConfig:
 
 
 @dataclass
+class AmbientConfig:
+    """灯光氛围（F17）。番茄钟跑起来，灯带换成专注的样子，停了换回去。"""
+
+    enabled: bool = False
+    color: str = "#FFD9A0"
+    brightness: int = 35
+
+
+@dataclass
 class SceneConfig:
     """一组「一起动」的设备，可以带一句话和一个语音口令。"""
 
@@ -351,6 +360,8 @@ class SceneConfig:
     # 要一起启动的电脑程序（启动项 id），「开工」= 开三个程序 + 调灯
     run: list[str] = field(default_factory=list)
     brightness: dict[str, int] = field(default_factory=dict)
+    # F17：变色。设备 id → #RRGGBB，只对 ws2812 灯带有意义
+    color: dict[str, str] = field(default_factory=dict)
     say: str | None = None
     phrases: list[str] = field(default_factory=list)
 
@@ -389,6 +400,8 @@ class HubConfig:
     diary: DiaryConfig = field(default_factory=DiaryConfig)
     # 日程订阅（F13）；None = 没配，「今天有什么事」就照实说不知道
     calendar: CalendarConfig | None = None
+    # 灯光氛围（F17）；默认关
+    ambient: AmbientConfig = field(default_factory=AmbientConfig)
     # 回忆相框（F37）的图库目录；None = 没显式配（false 时 photos_off = True）
     photos: Path | None = None
     photos_off: bool = False
@@ -505,6 +518,7 @@ def parse_config(raw: dict[str, Any], path: Path | None = None) -> HubConfig:
     wallpaper = _parse_wallpaper(raw.get("wallpaper"))
     diary = _parse_diary(raw.get("diary"))
     calendar = _parse_calendar(raw.get("calendar"))
+    ambient = _parse_ambient(raw.get("ambient"))
     photos, photos_off = _parse_photos(raw.get("photos"), path)
 
     return HubConfig(
@@ -531,6 +545,7 @@ def parse_config(raw: dict[str, Any], path: Path | None = None) -> HubConfig:
         wallpaper=wallpaper,
         diary=diary,
         calendar=calendar,
+        ambient=ambient,
         photos=photos,
         photos_off=photos_off,
         path=path,
@@ -647,6 +662,7 @@ def _parse_scenes(raw: Any, devices: list[DeviceConfig]) -> list[SceneConfig]:
         if not isinstance(raw_phrases, list):
             raise ValueError(f"场景 {ident} 的 phrases 必须是列表")
         phrases = [str(p).strip() for p in raw_phrases if str(p).strip()]
+        color = _scene_colors(ident, item.get("color"), by_id)
         scenes.append(
             SceneConfig(
                 id=ident,
@@ -655,11 +671,40 @@ def _parse_scenes(raw: Any, devices: list[DeviceConfig]) -> list[SceneConfig]:
                 off=off,
                 run=run,
                 brightness=brightness,
+                color=color,
                 say=say,
                 phrases=phrases,
             )
         )
     return scenes
+
+
+def _scene_colors(
+    scene_id: str,
+    raw: Any,
+    by_id: dict[str, DeviceConfig],
+) -> dict[str, str]:
+    """场景里的 color：设备 id → #RRGGBB。只准写在 ws2812 灯带上。"""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"场景 {scene_id} 的 color 要写成 {{设备id: \"#RRGGBB\"}}")
+    from dock_hub.ledstrip import hex_to_rgb
+
+    out: dict[str, str] = {}
+    for key, value in raw.items():
+        device_id = str(key).strip()
+        if device_id not in by_id:
+            raise ValueError(f"场景 {scene_id} 的 color 引用了不存在的设备：{device_id}")
+        if not by_id[device_id].is_ws2812:
+            raise ValueError(f"场景 {scene_id} 里 {device_id} 不支持变色（只有灯带能）")
+        hexed = f"#{value}" if not str(value).strip().startswith("#") else str(value).strip()
+        try:
+            hex_to_rgb(hexed)
+        except HubError as exc:
+            raise ValueError(f"场景 {scene_id} 里 {device_id} 的颜色写错了：{exc.message}") from exc
+        out[device_id] = hexed.upper()
+    return out
 
 
 def _scene_run_ids(
@@ -1369,6 +1414,30 @@ def _parse_photos(raw: Any, path: Path | None) -> tuple[Path | None, bool]:
     raise ValueError("photos 要是 false 或一个目录路径")
 
 
+def _parse_ambient(raw: Any) -> AmbientConfig:
+    """灯光氛围（F17）：true 用默认专注色，对象可改 color/brightness，不写或 false 关。"""
+    if raw is None or raw is False:
+        return AmbientConfig(enabled=False)
+    if raw is True:
+        return AmbientConfig(enabled=True)
+    if isinstance(raw, dict):
+        color = str(raw.get("color") or AmbientConfig.color).strip()
+        from dock_hub.ledstrip import hex_to_rgb
+
+        try:
+            hex_to_rgb(color)
+        except HubError as exc:
+            raise ValueError(f"ambient.color 写错了：{exc.message}") from exc
+        try:
+            brightness = int(raw.get("brightness", AmbientConfig.brightness))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("ambient.brightness 要是 1–100 的整数") from exc
+        if not 1 <= brightness <= 100:
+            raise ValueError("ambient.brightness 要是 1–100 的整数")
+        return AmbientConfig(enabled=True, color=color.upper(), brightness=brightness)
+    raise ValueError("ambient 要是 true/false 或 {color, brightness}")
+
+
 def _parse_theme(raw: Any) -> ThemeConfig:
     """主题皮肤（F36）。生日 "MM-DD"，考试周 "MM-DD..MM-DD" 闭区间。"""
     if raw is None or raw is False:
@@ -1417,6 +1486,8 @@ def scene_to_raw(scene: SceneConfig) -> dict[str, Any]:
         raw["run"] = list(scene.run)
     if scene.brightness:
         raw["brightness"] = dict(scene.brightness)
+    if scene.color:
+        raw["color"] = dict(scene.color)
     if scene.say:
         raw["say"] = scene.say
     if scene.phrases:
@@ -1565,6 +1636,12 @@ def hub_config_to_raw(config: HubConfig) -> dict[str, Any]:
         if config.calendar.name:
             entry["name"] = config.calendar.name
         raw["calendar"] = entry
+    if config.ambient.enabled:
+        # 灯光氛围（F17）：开着就写回实际配色，关着不占一行。
+        raw["ambient"] = {
+            "color": config.ambient.color,
+            "brightness": config.ambient.brightness,
+        }
     if config.photos_off:
         # 回忆相框（F37）：只有配置过才写回，默认（旁目录活检测）不占 yaml 一行。
         raw["photos"] = False

@@ -17,11 +17,13 @@ from dock_hub.errors import HubError
 from dock_hub.intents import (
     constrain_light_actions,
     infer_brightness,
+    infer_color,
     infer_control,
     infer_temp,
     looks_like_control,
     parse_action_lines,
     parse_bri_actions,
+    parse_color_actions,
     parse_temp_actions,
     resolve_skill,
 )
@@ -39,6 +41,7 @@ def call_skill(
     on: bool,
     *,
     brightness: int | None = None,
+    color: str | None = None,
     props: dict[str, Any] | None = None,
 ) -> None:
     """调一次设备技能。老签名只认 (id, on)，带参数会被 TypeError 拒掉，退回两参。"""
@@ -47,6 +50,8 @@ def call_skill(
     kwargs: dict[str, Any] = {}
     if brightness is not None:
         kwargs["brightness"] = brightness
+    if color is not None:
+        kwargs["color"] = color
     if props:
         kwargs["props"] = props
     try:
@@ -73,10 +78,12 @@ def apply_device_skills(
     wanted = parse_action_lines(raw_reply)
     bri_wanted = parse_bri_actions(raw_reply)
     temp_wanted = parse_temp_actions(raw_reply)
-    if (wanted or bri_wanted or temp_wanted) and not looks_like_control(user_text):
+    color_wanted = parse_color_actions(raw_reply)
+    if (wanted or bri_wanted or temp_wanted or color_wanted) and not looks_like_control(user_text):
         wanted = []
         bri_wanted = []
         temp_wanted = []
+        color_wanted = []
     wanted = constrain_light_actions(user_text, wanted, skills)
     bri_wanted = constrain_light_actions(user_text, bri_wanted, skills)
     if not wanted:
@@ -85,6 +92,8 @@ def apply_device_skills(
         bri_wanted = infer_brightness(user_text, skills)
     if not temp_wanted:
         temp_wanted = infer_temp(user_text, skills)
+    if not color_wanted:
+        color_wanted = infer_color(user_text, skills)
 
     applied = False
     for token, on in wanted:
@@ -136,6 +145,31 @@ def apply_device_skills(
         applied = True
         note(turn, "skill_ok", id=ident, on=1, bri=target)
         events.append({"id": ident, "name": name, "on": True, "brightness": target, "ok": True})
+
+    # F17：变色。灯带自己的颜色，开与亮都不动
+    for token, hexed in color_wanted:
+        ident = resolve_skill(token, skills)
+        if not ident:
+            continue
+        name = next((item["name"] for item in skills if item["id"] == ident), ident)
+        try:
+            call_skill(run_skill, ident, True, color=hexed)
+        except HubError as exc:
+            note(turn, "skill_error", id=ident, code=exc.code)
+            events.append(
+                {
+                    "id": ident,
+                    "name": name,
+                    "on": True,
+                    "color": hexed,
+                    "ok": False,
+                    "code": exc.code,
+                }
+            )
+            continue
+        applied = True
+        note(turn, "skill_ok", id=ident, on=1, color=hexed)
+        events.append({"id": ident, "name": name, "on": True, "color": hexed, "ok": True})
 
     for token, spec in temp_wanted:
         ident = resolve_skill(token, skills)

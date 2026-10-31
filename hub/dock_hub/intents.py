@@ -140,6 +140,69 @@ def parse_temp_actions(raw: str) -> list[tuple[str, dict[str, int]]]:
     return found
 
 
+_ACTION_COLOR = re.compile(
+    r"^\s*ACTION:\s*(\S+?)\.color\.#?([0-9a-fA-F]{6})\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def parse_color_actions(raw: str) -> list[tuple[str, str]]:
+    """模型写的 `ACTION: 灯带.color.7A5CFF`。写法不对就当没说。"""
+    found: list[tuple[str, str]] = []
+    for match in _ACTION_COLOR.finditer(raw):
+        found.append((match.group(1), "#" + match.group(2).upper()))
+    return found
+
+
+# ---- F17 灯光氛围：口头变色 --------------------------------------------------
+
+_COLOR_WORDS: dict[str, str] = {
+    "红": "#FF4D4D",
+    "橙": "#FF9F43",
+    "黄": "#FFD54A",
+    "绿": "#4CD97B",
+    "青": "#3FD8C8",
+    "蓝": "#4D9FFF",
+    "紫": "#9B6BFF",
+    "粉": "#FF8FC0",
+    "白": "#FFFFFF",
+    "暖白": "#FFD9A0",
+    "冷白": "#DDEBFF",
+}
+_COLOR_WORD_RE = re.compile("|".join(sorted(_COLOR_WORDS, key=len, reverse=True)))
+_COLOR_SET = re.compile(r"(?:调|换|变成|来点|弄成|设成|设置)")
+_COLOR_STRIP_HINT = re.compile(r"(灯带|灯条|彩灯)")
+
+
+def infer_color(text: str, skills: list[dict[str, str]]) -> list[tuple[str, str]]:
+    """「灯带调蓝」→ [("desk-led", "#4D9FFF")]。
+
+    只对会变色的灯（ws2812，技能里带 color 标记）生效；米家灯的色温不走
+    这条路。句子里得有颜色词；「灯带调蓝一点」和「把灯带换成暖白」都算。
+    """
+    if not skills:
+        return []
+    colored = [item for item in skills if item.get("color")]
+    if not colored:
+        return []
+    stripped = (text or "").strip()
+    if not stripped:
+        return []
+    match = _COLOR_WORD_RE.search(stripped)
+    if not match:
+        return []
+    # 有「调/换/来点」这类动词最好；没有的话，句子里带着灯带/彩灯也算
+    if not _COLOR_SET.search(stripped) and not _COLOR_STRIP_HINT.search(stripped):
+        return []
+    hexed = _COLOR_WORDS[match.group(0)]
+    chosen = colored[0]
+    for item in colored:
+        if any(nick in stripped for nick in skill_nicknames(item) if len(nick) >= 2):
+            chosen = item
+            break
+    return [(chosen["id"], hexed)]
+
+
 def fold_game_asr(text: str) -> str:
     """把打瓦 / 无畏契约 / 灯带台灯的常见口误折回技能能认的词。"""
     out = (text or "").strip()

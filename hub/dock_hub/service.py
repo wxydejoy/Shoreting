@@ -48,7 +48,7 @@ from dock_hub.diary import (
 )
 from dock_hub.lanes import Lanes
 from dock_hub.launch import launch, launch_exists, launch_running, running_image_names
-from dock_hub.ledstrip import apply_config, percent_to_raw, raw_to_percent, read_config
+from dock_hub.ledstrip import apply_config, hex_to_rgb, percent_to_raw, raw_to_percent, read_config
 from dock_hub.pc import PcSampler, utc_now
 from dock_hub.ratelimit import Gate
 from dock_hub.persona import speak_temp
@@ -118,7 +118,9 @@ class DockHub:
         self.lanes = Lanes.from_config(config.limits)
         media_cfg = config.media or MediaConfig(enabled=True)
         self.media = MediaSession(enabled=media_cfg.enabled)
-        self.companion = Companion(config.companion)
+        # F17 灯光氛围：先立好灯那边的人，番茄钟的钩子才有处落
+        self.ambient = self._build_ambient(config)
+        self.companion = Companion(config.companion, timer_hook=self._on_timer_change)
         self.chat_log = ChatLog(chat_log_path(config.path))
         self.companion.set_chat_log(self.chat_log)
         self.companion.set_reads_dir((config.path or default_config_path()).parent / "reads")
@@ -867,7 +869,7 @@ class DockHub:
                         item["temp_max"] = int(temp_prop.max)
                 skills.append(item)
             elif cfg.is_ws2812:
-                skills.append({"id": cfg.id, "name": cfg.name, "kind": "toggle", "brightness": True})
+                skills.append({"id": cfg.id, "name": cfg.name, "kind": "toggle", "brightness": True, "color": True})
             elif cfg.is_sensor:
                 skills.append({"id": cfg.id, "name": cfg.name, "kind": "sensor"})
             elif cfg.is_action:
@@ -1002,6 +1004,7 @@ class DockHub:
         on: bool,
         brightness: int | None = None,
         props: dict[str, Any] | None = None,
+        color: str | None = None,
     ) -> None:
         cfg = self._lookup_device(device_id)
         if cfg.is_action:
@@ -1010,7 +1013,12 @@ class DockHub:
             self.command(device_id, {"run": True})
             return
         body: dict[str, Any] = {}
-        if props:
+        if color is not None:
+            # F17：变色单独成一条命令，跟亮度分开发
+            body["color"] = color
+            if on:
+                body["on"] = True
+        elif props:
             body["props"] = props
             if on:
                 body["on"] = True
@@ -1483,6 +1491,44 @@ class DockHub:
         if spoken:
             self.companion.speak_up(spoken)
 
+    # ---- F17 灯光氛围 -------------------------------------------------------
+
+    def _build_ambient(self, config: HubConfig) -> AmbientLight:
+        """专注色的人选：目标是所有 ws2812 灯带；没开就是空名单，一动不动。"""
+        targets = [cfg.id for cfg in config.devices if cfg.is_ws2812]
+        return AmbientLight(
+            config.ambient.color,
+            config.ambient.brightness,
+            apply=self._ambient_apply,
+            read=self._ambient_read,
+            targets=targets if config.ambient.enabled else [],
+        )
+
+    def _ambient_read(self, device_id: str) -> AmbientState:
+        """灯现在的样子：从记账里拿，不现拉——氛围不该多一条网络等。"""
+        state = self._led_state.get(device_id) or {}
+        raw = state.get("raw")
+        try:
+            raw_value = int(raw) if raw else None
+        except (TypeError, ValueError):
+            raw_value = None
+        return AmbientState(raw=raw_value, color=state.get("color"))
+
+    def _ambient_apply(self, device_id: str, fields: dict[str, Any]) -> None:
+        self.command(device_id, fields)
+
+    def _on_timer_change(self, running: bool) -> None:
+        """番茄钟起与停（F9 → F17）。没开氛围就是空转。"""
+        if not self.config.ambient.enabled:
+            return
+        try:
+            touched = self.ambient.set_focused(running)
+        except Exception as exc:  # noqa: BLE001 - 氛围挂了不连累计时
+            logs.swallowed("灯光氛围", exc)
+            return
+        if touched:
+            print(f"[ambient] {'进专注' if running else '恢复'}：{'、'.join(touched)}")
+
     def _evaluate_focus(self) -> None:
         """边沿触发：从「没在玩」变「在玩」切 on 场景，反过来切 off 场景。
 
@@ -1649,7 +1695,7 @@ class DockHub:
             raise HubError("unsupported", f"{cfg.name} 不支持 run")
         if "media" in body:
             raise HubError("unsupported", f"{cfg.name} 不支持 media")
-        if "on" not in body and "brightness" not in body:
+        if "on" not in body and "brightness" not in body and "color" not in body:
             raise HubError("bad_request", "命令不能为空")
 
         brightness = body.get("brightness")
@@ -1658,6 +1704,12 @@ class DockHub:
                 brightness = int(brightness)
             if not isinstance(brightness, int) or isinstance(brightness, bool) or not (1 <= brightness <= 100):
                 raise HubError("bad_request", "brightness 必须是 1–100 的整数")
+
+        # F17：颜色。只认 #RRGGBB，写错就拒——灯不能因为她猜错变出个意外色
+        rgb: tuple[int, int, int] | None = None
+        color = body.get("color")
+        if color is not None:
+            rgb = hex_to_rgb(str(color))
 
         on = body.get("on")
         if on is not None and not isinstance(on, bool):
@@ -1680,17 +1732,22 @@ class DockHub:
             apply_config(base, {"brightness": 0}, timeout_sec=timeout)
             return self._remember_led(cfg, {"brightness": 0}, online=True)
 
+        fields: dict[str, Any] = {}
+        if rgb is not None:
+            # 颜色单独也能改：只发 color，亮度留在原样
+            fields["color_r"], fields["color_g"], fields["color_b"] = rgb
         raw = None
         if brightness is not None:
             raw = percent_to_raw(brightness)
             self._note_led_restore(cfg.id, raw)
         elif on is True:
             raw = int(self._led_restore.get(cfg.id) or cfg.on_brightness)
-        if raw is None:
+        if raw is not None:
+            fields["brightness"] = raw
+        if not fields:
             raise HubError("bad_request", "命令不能为空")
-        apply_config(base, {"brightness": raw}, timeout_sec=timeout)
-        payload = {"brightness": raw}
-        return self._remember_led(cfg, payload, online=True)
+        apply_config(base, fields, timeout_sec=timeout)
+        return self._remember_led(cfg, fields, online=True)
 
     def _remember_led(self, cfg: DeviceConfig, remote: dict[str, Any], *, online: bool) -> dict[str, Any]:
         try:
@@ -1709,6 +1766,16 @@ class DockHub:
             "raw": raw,
             "at": time.monotonic(),
         }
+        # F17：固件回的颜色原样记账（缺哪个通道就当不知道）
+        try:
+            color = "#{:02x}{:02x}{:02x}".format(
+                int(remote.get("color_r") or 0),
+                int(remote.get("color_g") or 0),
+                int(remote.get("color_b") or 0),
+            )
+            state["color"] = color
+        except (TypeError, ValueError):
+            pass
         self._led_state[cfg.id] = state
         return self._ws2812_payload(cfg, refresh=False)
 
@@ -1737,6 +1804,8 @@ class DockHub:
             payload["brightness"] = state["brightness"]
         elif state.get("on"):
             payload["brightness"] = raw_to_percent(int(state.get("raw") or cfg.on_brightness))
+        if state.get("color"):
+            payload["color"] = state["color"]
         return payload
 
     def _led_restore_path(self):
