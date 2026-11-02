@@ -342,6 +342,23 @@ def make_handler(hub: DockHub) -> type[BaseHTTPRequestHandler]:
                     self._limit("announce")
                     self._json(200, hub.notify_phone(self._read_json()))
                     return
+                if path == "/v1/caption":
+                    # T2 协议增补提案：推/清字幕。安卓经 snapshot.caption 消费（按 at 去重）
+                    self._require_auth()
+                    self._json(200, hub.set_caption(self._read_json()))
+                    return
+                if path == "/v1/phone/layout":
+                    # T2 协议增补提案：布局覆盖（服务端递增 layout.rev，安卓按 rev 变大才套用）
+                    self._require_auth()
+                    self._limit("announce")
+                    self._json(200, hub.apply_phone_layout(self._read_json()))
+                    return
+                if path == "/v1/lock":
+                    # T2 协议增补提案：熄屏请求（高危；host 侧审批接线见 T2 任务书）
+                    self._require_auth()
+                    self._limit("announce")
+                    self._json(200, hub.request_lock())
+                    return
                 if path == "/v1/wechat":
                     # F34：微信机器人转发一句过来，她念出来。单向播报，不做对话
                     self._require_auth()
