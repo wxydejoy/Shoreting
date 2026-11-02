@@ -18,6 +18,7 @@ from dock_hub.accesslog import AccessLog
 from dock_hub.books import MAX_BOOK_BYTES
 from dock_hub.config import HubConfig
 from dock_hub.errors import HubError
+from dock_hub.retire import RETIRE_404_CODE, retired_group_for
 from dock_hub.service import DockHub
 from dock_hub.setup_ui import is_local_client
 
@@ -122,6 +123,15 @@ def make_handler(hub: DockHub) -> type[BaseHTTPRequestHandler]:
             parsed = urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
             try:
+                retire_group = retired_group_for(path, hub.config.retire)
+                if retire_group:
+                    self._json(404, {
+                        "error": {
+                            "code": RETIRE_404_CODE,
+                            "message": f"该功能已退役（hub.yaml retire.{retire_group}=true）；回滚请翻回 false",
+                        }
+                    })
+                    return
                 if path.startswith("/setup"):
                     from dock_hub import setup_ui
 
@@ -280,6 +290,15 @@ def make_handler(hub: DockHub) -> type[BaseHTTPRequestHandler]:
             parsed = urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
             try:
+                retire_group = retired_group_for(path, hub.config.retire)
+                if retire_group:
+                    self._json(404, {
+                        "error": {
+                            "code": RETIRE_404_CODE,
+                            "message": f"该功能已退役（hub.yaml retire.{retire_group}=true）；回滚请翻回 false",
+                        }
+                    })
+                    return
                 if path.startswith("/setup"):
                     from dock_hub import setup_ui
 
