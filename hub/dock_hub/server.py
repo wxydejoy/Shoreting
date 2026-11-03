@@ -344,17 +344,21 @@ def make_handler(hub: DockHub) -> type[BaseHTTPRequestHandler]:
                     return
                 if path == "/v1/caption":
                     # T2 协议增补提案：推/清字幕。安卓经 snapshot.caption 消费（按 at 去重）
+                    # body 先读后鉴权：401 若不消费请求体，keep-alive 下一个请求会解析到残体
+                    body = self._read_json()
                     self._require_auth()
-                    self._json(200, hub.set_caption(self._read_json()))
+                    self._json(200, hub.set_caption(body))
                     return
                 if path == "/v1/phone/layout":
                     # T2 协议增补提案：布局覆盖（服务端递增 layout.rev，安卓按 rev 变大才套用）
+                    body = self._read_json()
                     self._require_auth()
                     self._limit("announce")
-                    self._json(200, hub.apply_phone_layout(self._read_json()))
+                    self._json(200, hub.apply_phone_layout(body))
                     return
                 if path == "/v1/lock":
                     # T2 协议增补提案：熄屏请求（高危；host 侧审批接线见 T2 任务书）
+                    body = self._read_json()
                     self._require_auth()
                     self._limit("announce")
                     self._json(200, hub.request_lock())

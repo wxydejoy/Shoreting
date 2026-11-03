@@ -46,16 +46,16 @@ class ScreenState:
                 return {"ok": True}
             text = str(body.get("text") or "").strip()
             if not text:
-                raise HubError("bad_request", "bad_request", "text 与 clear 必须给一个")
+                raise HubError("bad_request", "text 与 clear 必须给一个")
             entry: dict[str, Any] = {"text": text[:CAPTION_MAX_CHARS], "at": _now()}
             scale = body.get("scale")
             if scale is not None:
                 try:
                     scale_value = int(scale)  # type: ignore[arg-type]
                 except (TypeError, ValueError) as exc:
-                    raise HubError("bad_request", "bad_request", "scale 要 60–140 的整数") from exc
+                    raise HubError("bad_request", "scale 要 60–140 的整数") from exc
                 if not SCALE_MIN <= scale_value <= SCALE_MAX:
-                    raise HubError("bad_request", "bad_request", f"scale 要 {SCALE_MIN}–{SCALE_MAX}，收到 {scale_value}")
+                    raise HubError("bad_request", f"scale 要 {SCALE_MIN}–{SCALE_MAX}，收到 {scale_value}")
                 entry["scale"] = scale_value
             self._caption = entry
             return {"ok": True}
@@ -70,18 +70,18 @@ class ScreenState:
         """合并布局覆盖并递增 rev。patch 形如 {"modules": {槽位: 矩形}}。"""
         with self._lock_guard:
             if not isinstance(patch, dict) or not isinstance(patch.get("modules"), dict):
-                raise HubError("bad_request", "bad_request", "layout.modules 必须是对象")
+                raise HubError("bad_request", "layout.modules 必须是对象")
             for slot, rect in patch["modules"].items():
                 name = str(slot)
                 if not isinstance(rect, dict):
-                    raise HubError("bad_request", "bad_request", f"layout.modules.{name} 必须是对象")
+                    raise HubError("bad_request", f"layout.modules.{name} 必须是对象")
                 for key in RECT_KEYS:
                     if key in rect:
                         value = rect[key]
                         if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0 <= value <= 1:
-                            raise HubError("bad_request", "bad_request", f"layout.modules.{name}.{key} 要 0–1 的画布比例")
+                            raise HubError("bad_request", f"layout.modules.{name}.{key} 要 0–1 的画布比例")
                 if "visible" in rect and not isinstance(rect["visible"], bool):
-                    raise HubError("bad_request", "bad_request", f"layout.modules.{name}.visible 要布尔值")
+                    raise HubError("bad_request", f"layout.modules.{name}.visible 要布尔值")
             for slot, rect in patch["modules"].items():
                 merged = dict(self._modules.get(str(slot), {}))
                 merged.update(rect)
