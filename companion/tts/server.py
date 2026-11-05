@@ -76,6 +76,17 @@ def wav_to_pcm(data: bytes) -> bytes:
         return reader.readframes(reader.getnframes())
 
 
+def wav_to_mp3(data: bytes) -> bytes:
+    """ffmpeg 转 mp3（dsh-tts 的 custom provider 只发 response_format=mp3）。"""
+    proc = subprocess.run(
+        ["/opt/homebrew/bin/ffmpeg", "-v", "quiet", "-i", "pipe:0", "-b:a", "64k", "-f", "mp3", "pipe:1"],
+        input=data, capture_output=True, timeout=30,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        raise RuntimeError(f"ffmpeg mp3 转码失败: {proc.stderr[-200:].decode(errors='replace')}")
+    return proc.stdout
+
+
 def stretch_audio(audio: np.ndarray, speed: float) -> np.ndarray:
     """语速。克隆模型的 speed 参数无效，所以在播放前用叠窗把声音拉长或压短，音高不动。"""
     wave = np.asarray(audio, dtype=np.float32).reshape(-1)
@@ -314,7 +325,8 @@ class Engine:
         lang = (language or DEFAULT_LANG).strip() or DEFAULT_LANG
         rate = self.speed if speed is None else clamp_speed(speed, self.speed)
         playing = bool(self.play) if allow_play is None else bool(self.play and allow_play)
-        use_stream = playing
+        # 流式不再只给本机播放：openai 返回字节的路径同样受益（实测整段非流式慢 2-3 倍）。
+        use_stream = True
         kwargs: dict = {
             "text": spoken,
             "lang_code": lang,
@@ -608,7 +620,8 @@ def make_handler(
                     return
                 if path == "/v1/audio/speech":
                     # OpenAI 兼容 TTS（T4）：input/voice/speed/response_format。
-                    # 只回字节不出声（allow_play=False），打断复用 /v1/stop 的 generation 计数。
+                    # body 带 play:true 才在本机喇叭流式出声（听书链用；网页 dsh-tts
+                    # 不带 play，只回字节浏览器自播）。打断复用 /v1/stop 的 generation 计数。
                     if not engine.ready():
                         self._json(
                             503,
@@ -620,10 +633,10 @@ def make_handler(
                         self._json(400, {"error": {"code": "bad_request", "message": "input 不能为空"}})
                         return
                     fmt = str(body.get("response_format") or "wav").strip().lower()
-                    if fmt not in ("wav", "pcm"):
+                    if fmt not in ("wav", "pcm", "mp3"):
                         self._json(
                             400,
-                            {"error": {"code": "unsupported_format", "message": f"response_format 只支持 wav / pcm，收到 {fmt}"}},
+                            {"error": {"code": "unsupported_format", "message": f"response_format 只支持 wav / pcm / mp3，收到 {fmt}"}},
                         )
                         return
                     voice = body.get("voice")
@@ -635,13 +648,21 @@ def make_handler(
                             spoken,
                             str(voice) if voice else None,
                             str(language) if language else None,
-                            allow_play=False,
-                            speed=speed,
+                        allow_play=bool(body.get("play")),
+                        speed=speed,
                         )
                     except InterruptedError:
                         self._json(502, {"error": {"code": "stopped", "message": "已被 /v1/stop 打断"}})
                         return
-                    payload = wav if fmt == "wav" else wav_to_pcm(wav)
+                    if fmt == "mp3":
+                        payload = wav_to_mp3(wav)
+                        mime = "audio/mpeg"
+                    elif fmt == "wav":
+                        payload = wav
+                        mime = "audio/wav"
+                    else:
+                        payload = wav_to_pcm(wav)
+                        mime = "audio/pcm"
                     ms = max(0, int((time.monotonic() - t0) * 1000))
                     print(
                         f"tts latency turn=openai stage=speech_done first_ms={first_ms} "
@@ -649,7 +670,7 @@ def make_handler(
                         flush=True,
                     )
                     self.send_response(200)
-                    self.send_header("Content-Type", "audio/wav" if fmt == "wav" else "audio/pcm")
+                    self.send_header("Content-Type", mime)
                     self.send_header("Content-Length", str(len(payload)))
                     self.send_header("Cache-Control", "no-store")
                     self.send_header("X-First-Audio-Ms", str(first_ms))
