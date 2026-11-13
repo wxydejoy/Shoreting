@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Shoreting Promo</title>
+<style>
+  html,body{margin:0;padding:0;background:#05080F;}
+  #stage{position:relative;width:1920px;height:1080px;overflow:hidden;
+    background:linear-gradient(180deg,#0A1020 0%,#0D1530 55%,#111C3A 100%);
+    font-family:"PingFang SC","Hiragino Sans GB",sans-serif;color:#F5EFE0;}
+  .scene{position:absolute;inset:0;visibility:hidden;opacity:0;}
+  .mono{font-family:Menlo,"SF Mono",monospace;}
+
+  /* ---------- 全局氛围 ---------- */
+  #stars{position:absolute;inset:0;}
+  .star{position:absolute;border-radius:50%;background:#CFE3FF;}
+  #desk{position:absolute;left:0;right:0;bottom:0;height:190px;
+    background:linear-gradient(180deg,rgba(20,30,58,0) 0%,rgba(16,24,48,.9) 30%,#0B1128 100%);}
+  #deskglow{position:absolute;left:-140px;bottom:-220px;width:900px;height:640px;border-radius:50%;
+    background:radial-gradient(closest-side,rgba(255,180,84,.16),rgba(255,180,84,0));}
+  #vignette{position:absolute;inset:0;
+    background:radial-gradient(120% 90% at 50% 42%,rgba(0,0,0,0) 55%,rgba(0,0,0,.42) 100%);}
+
+  /* ---------- 通用组件 ---------- */
+  .card{background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.09);
+    border-radius:20px;box-shadow:0 18px 50px rgba(0,0,0,.35);}
+  .tag{display:inline-block;padding:6px 18px;border-radius:999px;font-size:22px;
+    color:#8FA3C8;border:1px solid rgba(143,163,200,.35);letter-spacing:2px;}
+
+  /* ---------- 灯塔 ---------- */
+  .beam-wrap{position:absolute;transform-origin:0 50%;}
+  .beam{height:110px;width:1500px;transform-origin:0 50%;
+    background:linear-gradient(90deg,rgba(255,190,100,.5) 0%,rgba(255,190,100,.14) 45%,rgba(255,190,100,0) 100%);
+    clip-path:polygon(0 42%,100% 0,100% 100%,0 58%);}
+  .lh-body{position:absolute;background:#F5EFE0;}
+  .lh-stripe{position:absolute;background:#FFB454;}
+  .lh-lamp{position:absolute;border-radius:8px 8px 0 0;background:#FFE9BF;
+    box-shadow:0 0 40px 14px rgba(255,190,100,.75),0 0 120px 50px rgba(255,190,100,.28);}
+  .lh-roof{position:absolute;width:0;height:0;border-left:26px solid transparent;border-right:26px solid transparent;
+    border-bottom:30px solid #FFB454;}
+
+  /* ---------- S1 ---------- */
+  #s1-title{position:absolute;left:0;right:0;top:330px;text-align:center;font-size:190px;font-weight:700;
+    letter-spacing:14px;text-shadow:0 0 60px rgba(255,190,100,.25);}
+  #s1-en{position:absolute;left:0;right:0;top:560px;text-align:center;font-size:44px;color:#FFB454;
+    letter-spacing:26px;}
+  #s1-sub{position:absolute;left:0;right:0;top:660px;text-align:center;font-size:34px;color:#8FA3C8;
+    letter-spacing:8px;}
+
+  /* ---------- S2 设备 ---------- */
+  .node{position:absolute;text-align:center;}
+  .nlabel{margin-top:16px;font-size:24px;color:#8FA3C8;letter-spacing:2px;}
+  .nname{font-size:30px;font-weight:600;margin-top:4px;}
+  #lan-svg{position:absolute;inset:0;pointer-events:none;}
+  .lan-line{fill:none;stroke:#53D8E8;stroke-width:3.5;stroke-linecap:round;
+    filter:drop-shadow(0 0 8px rgba(83,216,232,.8));}
+  .pkt{fill:#BFF3FA;filter:drop-shadow(0 0 6px rgba(83,216,232,.9));}
+  .scr-clock{font-size:56px;font-weight:600;color:#EAF4FF;text-align:center;}
+  .scr-sub{margin-top:10px;height:30px;border-radius:8px;background:rgba(255,255,255,.12);
+    color:#CBD9F0;font-size:17px;line-height:30px;text-align:center;overflow:hidden;}
+  .hubled{width:10px;height:10px;border-radius:50%;background:#53D8E8;
+    box-shadow:0 0 12px 3px rgba(83,216,232,.8);margin:14px auto 0;}
+  .vent{height:4px;border-radius:2px;background:rgba(255,255,255,.14);margin:9px 14px 0;}
+  .pled{width:8px;height:8px;border-radius:50%;background:#7CFFB2;box-shadow:0 0 10px rgba(124,255,178,.8);}
+
+  /* ---------- S3 语音 ---------- */
+  #wake{position:absolute;left:50%;top:170px;transform:translateX(-50%);
+    display:flex;align-items:center;gap:14px;padding:16px 40px;border-radius:999px;
+    background:rgba(255,180,84,.12);border:1px solid rgba(255,180,84,.5);font-size:36px;color:#FFD9A0;}
+  .ripple{position:absolute;left:50%;top:170px;border:2px solid rgba(255,190,100,.55);border-radius:50%;}
+  .bubble{position:absolute;max-width:880px;padding:26px 38px;border-radius:24px;font-size:40px;line-height:1.4;}
+  .bub-user{right:250px;top:330px;background:rgba(83,216,232,.10);border:1px solid rgba(83,216,232,.35);
+    border-bottom-right-radius:6px;}
+  .bub-bot{left:250px;top:490px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.14);
+    border-bottom-left-radius:6px;color:#F5EFE0;}
+  .cursor{display:inline-block;width:4px;height:40px;background:#FFB454;vertical-align:-6px;
+    box-shadow:0 0 10px rgba(255,180,84,.9);}
+  #wave{position:absolute;left:0;right:0;height:90px;display:flex;align-items:center;
+    justify-content:center;gap:10px;}
+  .wbar{width:12px;border-radius:6px;background:linear-gradient(180deg,#53D8E8,#2E8FA0);}
+
+  /* ---------- S4 功能 ---------- */
+  #s4-head{position:absolute;left:0;right:0;top:170px;text-align:center;font-size:64px;font-weight:700;
+    letter-spacing:6px;}
+  #s4-grid{position:absolute;left:50%;top:330px;transform:translateX(-50%);
+    display:grid;grid-template-columns:repeat(2,700px);gap:44px;}
+  .fcard{height:220px;display:flex;align-items:center;gap:34px;padding:0 44px;}
+  .fico{width:110px;height:110px;border-radius:26px;flex:none;display:flex;align-items:center;justify-content:center;}
+  .ftt{font-size:42px;font-weight:600;}
+  .fds{font-size:26px;color:#8FA3C8;margin-top:10px;letter-spacing:1px;}
+
+  /* ---------- S5 数字 ---------- */
+  #s5-row{position:absolute;left:0;right:0;top:330px;display:flex;justify-content:center;gap:170px;}
+  .stat{text-align:center;}
+  .stat .num{font-size:200px;font-weight:700;color:#53D8E8;line-height:1;
+    text-shadow:0 0 50px rgba(83,216,232,.35);}
+  .stat .unit{font-size:44px;color:#F5EFE0;margin-left:8px;}
+  .stat .lab{margin-top:26px;font-size:32px;color:#8FA3C8;letter-spacing:6px;}
+  #s5-tag{position:absolute;left:0;right:0;top:750px;text-align:center;font-size:44px;letter-spacing:8px;
+    color:#FFD9A0;}
+
+  /* ---------- S6 片尾 ---------- */
+  #s6{ text-align:center;}
+  #s6-word{position:absolute;left:0;right:0;top:470px;font-size:150px;font-weight:700;letter-spacing:18px;
+    text-shadow:0 0 70px rgba(255,190,100,.3);}
+  #s6-en{position:absolute;left:0;right:0;top:680px;font-size:38px;color:#FFB454;letter-spacing:22px;}
+  #s6-url{position:absolute;left:0;right:0;top:800px;font-size:26px;color:#8FA3C8;letter-spacing:3px;}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="stars"></div>
+  <div id="deskglow"></div>
+  <div id="desk"></div>
+
+  <!-- ======== S1 开场 ======== -->
+  <div class="scene" id="s1">
+    <div class="beam-wrap" id="beam1" style="left:1560px;top:640px;"><div class="beam" id="beamIn1"></div></div>
+    <div id="lh1"></div>    <div id="s1-title">岸亭</div>
+    <div id="s1-en">S H O R E T I N G</div>
+    <div id="s1-sub">守岸人在漂泊者的书桌上值班</div>
+  </div>
+
+  <!-- ======== S2 三端连线 ======== -->
+  <div class="scene" id="s2">
+    <svg id="lan-svg" width="1920" height="1080">
+      <path id="lp1" class="lan-line" d="M 470 470 C 640 380, 800 380, 950 470"/>
+      <path id="lp2" class="lan-line" d="M 970 470 C 1120 380, 1280 380, 1450 470"/>
+      <circle id="pk1" class="pkt" r="7"/>
+      <circle id="pk2" class="pkt" r="7"/>
+    </svg>
+    <div class="node" id="nd-phone" style="left:180px;top:300px;width:440px;">
+      <div class="card" style="width:440px;height:230px;padding:16px;box-sizing:border-box;background:#0A0F1E;border-radius:22px;">
+        <div style="border-radius:14px;background:linear-gradient(160deg,#16223F,#0E1730);height:100%;padding-top:22px;box-sizing:border-box;">
+          <div class="scr-clock mono">21:03</div>
+          <div class="scr-sub" style="width:300px;margin:14px auto 0;">小岸在听…</div>
+        </div>
+      </div>
+      <div class="nlabel mono">k20.lan · Android</div>
+      <div class="nname">横屏亭子</div>
+    </div>
+    <div class="node" id="nd-hub" style="left:740px;top:330px;width:440px;">
+      <div class="card" style="width:280px;height:150px;margin:0 auto;border-radius:26px;background:linear-gradient(180deg,#2A3854,#1B2740);">
+        <div class="hubled"></div>
+        <div style="margin-top:34px;font-size:30px;font-weight:600;">Hub</div>
+        <div style="font-size:20px;color:#8FA3C8;margin-top:6px;">米家 · 伴侣 · 大脑</div>
+      </div>
+      <div class="nlabel mono">mini.lan:17890 · Mac Mini</div>
+      <div class="nname">守岸人的门房</div>
+    </div>
+    <div class="node" id="nd-pc" style="left:1330px;top:300px;width:440px;">
+      <div class="card" style="width:210px;height:230px;margin:0 auto;border-radius:16px;background:linear-gradient(180deg,#232F4C,#141D36);">
+        <div style="margin-top:20px;height:8px;border-radius:4px;background:rgba(255,255,255,.14);margin-left:20px;margin-right:20px;"></div>
+        <div class="vent"></div><div class="vent"></div><div class="vent"></div>
+        <div style="display:flex;gap:10px;margin:26px 20px 0;">
+          <div style="flex:1;height:52px;border-radius:8px;background:rgba(83,216,232,.14);border:1px solid rgba(83,216,232,.3);"></div>
+          <div style="flex:1;height:52px;border-radius:8px;background:rgba(255,180,84,.12);border:1px solid rgba(255,180,84,.3);"></div>
+        </div>
+        <div class="pled" style="margin:24px 0 0 20px;"></div>
+      </div>
+      <div class="nlabel mono">win.lan:17892 · Windows</div>
+      <div class="nname">探针与快捷启动</div>
+    </div>
+    <div id="s2-tag" style="position:absolute;left:0;right:0;top:720px;text-align:center;">
+      <span class="tag">手机只走局域网 HTTP · 协议是唯一契约</span>
+    </div>
+  </div>
+
+  <!-- ======== S3 语音 ======== -->
+  <div class="scene" id="s3">
+    <div class="ripple" id="rip1"></div>
+    <div class="ripple" id="rip2"></div>
+    <div id="wake">🎙️ 「小岸」</div>
+    <div class="bubble bub-user" id="bub-u"><span id="typed-u"></span><span class="cursor" id="cur-u"></span></div>
+    <div class="bubble bub-bot" id="bub-b"><span id="typed-b"></span><span class="cursor" id="cur-b"></span></div>
+    <div id="wave"></div>
+    <div id="s3-tag" style="position:absolute;left:0;right:0;bottom:130px;text-align:center;">
+      <span class="tag">她第一句写出就开始念 · 再喊「小岸」即可打断</span>
+    </div>
+  </div>
+
+  <!-- ======== S4 功能矩阵 ======== -->
+  <div class="scene" id="s4">
+    <div id="s4-head">书桌上的中控台</div>
+    <div id="s4-grid">
+      <div class="card fcard" id="f1">
+        <div class="fico" style="background:rgba(255,180,84,.14);border:1px solid rgba(255,180,84,.4);">
+          <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#FFB454" stroke-width="1.8" stroke-linecap="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.5 1 2.5h6c0-1 .3-1.9 1-2.5A6 6 0 0 0 12 3z"/></svg>
+        </div>
+        <div><div class="ftt">米家设备</div><div class="fds">灯与开关，一句话或一按键</div></div>
+      </div>
+      <div class="card fcard" id="f2">
+        <div class="fico" style="background:rgba(83,216,232,.12);border:1px solid rgba(83,216,232,.4);">
+          <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#53D8E8" stroke-width="1.8" stroke-linecap="round"><path d="M3 20h18M6 20v-6M11 20V8M16 20v-9M21 20V4"/></svg>
+        </div>
+        <div><div class="ftt">双机监控</div><div class="fds">Windows 与 Mac 的 CPU · 内存 · GPU · FPS</div></div>
+      </div>
+      <div class="card fcard" id="f3">
+        <div class="fico" style="background:rgba(124,255,178,.10);border:1px solid rgba(124,255,178,.35);">
+          <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#7CFFB2" stroke-width="1.8" stroke-linecap="round"><path d="M17.5 18a4.5 4.5 0 0 0 0-9 6 6 0 0 0-11.4 1.7A4 4 0 0 0 7 18h10.5z"/></svg>
+        </div>
+        <div><div class="ftt">天气与温湿度</div><div class="fds">室外风云 + 室内冷暖，一眼可知</div></div>
+      </div>
+      <div class="card fcard" id="f4">
+        <div class="fico" style="background:rgba(255,140,160,.12);border:1px solid rgba(255,140,160,.4);">
+          <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#FF8CA0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l14 8-14 8V4z"/></svg>
+        </div>
+        <div><div class="ftt">媒体控制</div><div class="fds">上一首 · 播放暂停 · 下一首</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======== S5 数字 ======== -->
+  <div class="scene" id="s5">
+    <div id="s5-row">
+      <div class="stat"><div><span class="num mono" id="n1">0</span><span class="unit">台</span></div><div class="lab">设备同席</div></div>
+      <div class="stat"><div><span class="num mono" id="n2">0</span><span class="unit">张</span></div><div class="lab">局域网</div></div>
+      <div class="stat"><div><span class="num mono" id="n3">0</span><span class="unit">次</span></div><div class="lab">数据上云</div></div>
+    </div>
+    <div id="s5-tag">一切对话、控制与陪伴，都留在你自己的网络里</div>
+  </div>
+
+  <!-- ======== S6 片尾 ======== -->
+  <div class="scene" id="s6">
+    <div class="beam-wrap" id="beam6" style="left:960px;top:225px;"><div class="beam" style="opacity:.5;"></div></div>
+    <div id="lh6"></div>
+    <div id="s6-word">岸亭</div>
+    <div id="s6-en">S H O R E T I N G</div>
+    <div id="s6-url" class="mono">github.com/wxydejoy/Shoreting · v0.9.0</div>
+  </div>
+
+  <div id="vignette"></div>
+</div>
+
+<script>
+/* ============ 工具：缓动与进度 ============ */
+const clamp01 = x => Math.max(0, Math.min(1, x));
+const seg = (t, a, b) => clamp01((t - a) / (b - a));
+const E = {
+  outCubic: p => 1 - Math.pow(1 - p, 3),
+  outQuint: p => 1 - Math.pow(1 - p, 5),
+  outBack: p => { const c = 1.70158 * 0.9; return 1 + (c + 1) * Math.pow(p - 1, 3) + c * Math.pow(p - 1, 2); },
+  inOut: p => p < .5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2,
+};
+const $ = id => document.getElementById(id);
+function set(el, o) {
+  if (!el) return;
+  el.style.opacity = o;
+  el.style.visibility = o > 0.001 ? 'visible' : 'hidden';
+}
+/* 场景透明度：入/出各 0.4s 交叉 */
+function sceneO(t, a, b) {
+  const i = seg(t, a, a + 0.4), o = 1 - seg(t, b - 0.4, b);
+  return Math.min(i, o);
+}
+
+/* ============ 星尘（确定性伪随机） ============ */
+(function () {
+  const box = $('stars');
+  for (let i = 0; i < 26; i++) {
+    const s = document.createElement('div');
+    s.className = 'star';
+    const sz = 1.5 + (i % 3);
+    const x = ((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) % 1 * 1880 + 20;
+    const y = ((Math.sin(i * 78.233) * 12543.21) % 1 + 1) % 1 * 620 + 30;
+    s.style.cssText = `left:${x.toFixed(1)}px;top:${y.toFixed(1)}px;width:${sz}px;height:${sz}px;`;
+    box.appendChild(s);
+  }
+})();
+
+/* ============ 灯塔 ============ */
+function buildLH(host, scale) {
+  const s = scale;
+  const w = 64 * s, h = 190 * s;
+  const d = document.createElement('div');
+  d.style.cssText = 'position:relative;width:' + w + 'px;height:' + (h + 60 * s) + 'px;';
+  d.innerHTML = `
+    <div class="lh-body" style="width:${w}px;height:${h}px;border-radius:${10 * s}px ${10 * s}px 6px 6px;"></div>
+    <div class="lh-stripe" style="left:0;top:${h * .22}px;width:${w}px;height:${h * .13}px;border-radius:4px;"></div>
+    <div class="lh-stripe" style="left:0;top:${h * .55}px;width:${w}px;height:${h * .13}px;border-radius:4px;"></div>
+    <div class="lh-lamp" style="left:${w * .18}px;top:${-26 * s}px;width:${w * .64}px;height:${30 * s}px;"></div>
+    <div class="lh-roof" style="left:${w / 2 - 26 * s}px;top:${-52 * s}px;transform:scale(${s});transform-origin:top left;"></div>`;
+  host.appendChild(d);
+  return d;
+}
+const lh1 = buildLH($('lh1'), 1.0);
+$('lh1').style.cssText += 'position:absolute;left:1518px;top:690px;width:64px;';
+const lh6 = buildLH($('lh6'), 1.15);
+$('lh6').style.cssText += 'position:absolute;left:50%;top:250px;width:74px;margin-left:-37px;';
+
+/* ============ S3 声波 ============ */
+(function () {
+  const w = $('wave'); w.style.top = '700px';
+  for (let i = 0; i < 30; i++) {
+    const b = document.createElement('div');
+    b.className = 'wbar'; b.id = 'wb' + i;
+    w.appendChild(b);
+  }
+})();
+
+/* ============ 常量文本 ============ */
+const Q = '今天书房什么情况？';
+const A = 'CPU 38°C，湿度 52%，台灯已调暖，一切正常。';
+
+/* ================================================================ */
+/*                       render(t) —— 唯一时间入口                    */
+/* ================================================================ */
+function render(t) {
+  /* --- 全局氛围 --- */
+  document.querySelectorAll('.star').forEach((s, i) => {
+    s.style.opacity = 0.25 + 0.2 * Math.sin(t * 0.8 + i * 1.7);
+  });
+
+  /* --- S1 开场 0–2.4 --- */
+  {
+    const o = sceneO(t, 0.0, 2.6);
+    set($('s1'), o);
+    const p1 = E.outCubic(seg(t, 0.15, 1.0));
+    const p2 = seg(t, 0.45, 1.35);
+    const p3 = E.outCubic(seg(t, 1.0, 1.8));
+    $('s1-title').style.opacity = p1;
+    $('s1-title').style.transform = `scale(${0.92 + 0.08 * p1}) translateY(${(1 - p1) * 30}px)`;
+    $('s1-title').style.filter = `blur(${(1 - p1) * 12}px)`;
+    $('s1-en').style.opacity = p2;
+    $('s1-en').style.letterSpacing = (26 + (1 - p2) * 40) + 'px';
+    $('s1-sub').style.opacity = p3;
+    $('s1-sub').style.transform = `translateY(${(1 - p3) * 24}px)`;
+    /* 光束扫过标题：从左下 210° 扫到左上 150°，途经正左方 180° */
+    const sw = seg(t, 0.2, 1.9);
+    const ang = 210 - 60 * E.inOut(sw);
+    $('beam1').style.transform = `rotate(${ang}deg)`;
+    $('beamIn1').style.opacity = 0.9;
+    $('lh1').style.opacity = o;
+  }
+
+  /* --- S2 三端 2.2–5.6 --- */
+  {
+    const o = sceneO(t, 2.2, 5.8);
+    set($('s2'), o);
+    const pop = (id, a) => {
+      const p = E.outBack(seg(t, a, a + 0.55));
+      const el = $(id);
+      el.style.opacity = clamp01(seg(t, a, a + 0.3));
+      el.style.transform = `scale(${0.7 + 0.3 * p}) translateY(${(1 - p) * 40}px)`;
+    };
+    pop('nd-phone', 2.35);
+    pop('nd-hub', 2.65);
+    pop('nd-pc', 2.95);
+    /* LAN 线描边生长 */
+    const grow = (id, a, b) => {
+      const path = $(id), L = path.getTotalLength();
+      const p = E.outCubic(seg(t, a, b));
+      path.style.strokeDasharray = L;
+      path.style.strokeDashoffset = L * (1 - p);
+    };
+    grow('lp1', 3.35, 4.15);
+    grow('lp2', 3.75, 4.55);
+    /* 数据包沿线运动 */
+    const pkt = (pid, lpid, a, b) => {
+      const path = $(lpid), L = path.getTotalLength();
+      const p = seg(t, a, b);
+      const pt = path.getPointAtLength(L * p);
+      const el = $(pid);
+      el.setAttribute('cx', pt.x); el.setAttribute('cy', pt.y);
+      el.style.opacity = (p > 0 && p < 1 && t > a && t < b) ? 1 : 0;
+    };
+    pkt('pk1', 'lp1', 4.35, 4.85);
+    pkt('pk2', 'lp2', 4.65, 5.15);
+    const tagP = E.outCubic(seg(t, 4.6, 5.3));
+    $('s2-tag').style.opacity = tagP;
+    $('s2-tag').style.transform = `translateY(${(1 - tagP) * 20}px)`;
+    /* hub 呼吸灯 */
+    document.querySelector('.hubled').style.opacity = 0.6 + 0.4 * Math.sin(t * 4);
+  }
+
+  /* --- S3 语音 5.2–8.8 --- */
+  {
+    const o = sceneO(t, 5.2, 9.0);
+    set($('s3'), o);
+    /* 唤醒气泡 */
+    const wp = E.outBack(seg(t, 5.35, 5.9));
+    $('wake').style.opacity = clamp01(seg(t, 5.35, 5.7));
+    $('wake').style.transform = `translateX(-50%) scale(${0.6 + 0.4 * wp})`;
+    /* 涟漪 */
+    [['rip1', 0], ['rip2', 0.5]].forEach(([id, ph], k) => {
+      const f = (t * 0.9 + ph) % 1;
+      const el = $(id);
+      const sz = 60 + f * 130;
+      el.style.width = el.style.height = sz + 'px';
+      el.style.marginLeft = el.style.marginTop = -(sz / 2) + 'px';
+      el.style.opacity = (1 - f) * 0.7 * clamp01(seg(t, 5.5, 5.9)) * (t < 6.4 ? 1 : 0.35);
+      el.style.left = '50%';
+    });
+    /* 用户提问：打字 6.0–6.9 */
+    const tq = seg(t, 6.0, 6.9);
+    const nq = Math.floor(E.outQuint(tq) * Q.length);
+    $('typed-u').textContent = Q.slice(0, nq);
+    $('cur-u').style.opacity = (tq < 1 || Math.sin(t * 6) > 0) ? 1 : 0;
+    const bu = $('bub-u');
+    bu.style.opacity = clamp01(seg(t, 5.9, 6.15));
+    bu.style.transform = `translateY(${(1 - E.outCubic(seg(t, 5.9, 6.4))) * 30}px)`;
+    /* 回答：打字 7.1–8.2 */
+    const ta = seg(t, 7.1, 8.2);
+    const na = Math.floor(E.outQuint(ta) * A.length);
+    $('typed-b').textContent = A.slice(0, na);
+    $('cur-b').style.opacity = (ta < 1 || Math.sin(t * 6) > 0) ? 1 : 0;
+    const bb = $('bub-b');
+    bb.style.opacity = clamp01(seg(t, 7.0, 7.25));
+    bb.style.transform = `translateY(${(1 - E.outCubic(seg(t, 7.0, 7.5))) * 30}px)`;
+    /* 声波：回答期间律动 */
+    const amp = (t > 7.15 && t < 8.55) ? 1 : 0.12;
+    for (let i = 0; i < 30; i++) {
+      const h = 14 + Math.abs(Math.sin(t * 7 + i * 0.9)) * 66 * amp
+                    + Math.abs(Math.sin(t * 3.1 + i)) * 20 * amp;
+      const el = $('wb' + i);
+      el.style.height = h + 'px';
+      el.style.opacity = clamp01(seg(t, 6.9, 7.3));
+    }
+    $('s3-tag').style.opacity = E.outCubic(seg(t, 7.6, 8.3));
+  }
+
+  /* --- S4 功能 8.4–12.0 --- */
+  {
+    const o = sceneO(t, 8.4, 12.2);
+    set($('s4'), o);
+    $('s4-head').style.opacity = E.outCubic(seg(t, 8.55, 9.2));
+    $('s4-head').style.transform = `translateY(${(1 - E.outCubic(seg(t, 8.55, 9.2))) * 24}px)`;
+    ['f1', 'f2', 'f3', 'f4'].forEach((id, i) => {
+      const a = 8.8 + i * 0.28;
+      const p = E.outBack(seg(t, a, a + 0.5));
+      const el = $(id);
+      el.style.opacity = clamp01(seg(t, a, a + 0.25));
+      el.style.transform = `scale(${0.8 + 0.2 * p}) translateY(${(1 - p) * 46}px)`;
+    });
+  }
+
+  /* --- S5 数字 11.6–13.8 --- */
+  {
+    const o = sceneO(t, 11.6, 14.0);
+    set($('s5'), o);
+    const stat = (id, target, a) => {
+      const p = E.outCubic(seg(t, a, a + 0.9));
+      $(id).textContent = Math.round(p * target);
+    };
+    stat('n1', 3, 11.85);
+    stat('n2', 1, 12.05);
+    stat('n3', 0, 12.25);
+    ['n1', 'n2', 'n3'].forEach((id, i) => {
+      const a = 11.8 + i * 0.2;
+      const p = E.outBack(seg(t, a, a + 0.5));
+      const st = $(id).closest('.stat');
+      st.style.opacity = clamp01(seg(t, a, a + 0.3));
+      st.style.transform = `translateY(${(1 - p) * 40}px)`;
+    });
+    const tp = E.outCubic(seg(t, 12.7, 13.4));
+    $('s5-tag').style.opacity = tp;
+    $('s5-tag').style.transform = `translateY(${(1 - tp) * 22}px)`;
+  }
+
+  /* --- S6 片尾 13.4–15 --- */
+  {
+    const o = sceneO(t, 13.4, 99);
+    set($('s6'), o);
+    const p1 = E.outBack(seg(t, 13.55, 14.15));
+    $('s6-word').style.opacity = clamp01(seg(t, 13.55, 13.9));
+    $('s6-word').style.transform = `scale(${0.85 + 0.15 * p1})`;
+    $('s6-en').style.opacity = seg(t, 13.95, 14.45);
+    $('s6-en').style.letterSpacing = (22 + (1 - seg(t, 13.95, 14.45)) * 30) + 'px';
+    $('s6-url').style.opacity = seg(t, 14.3, 14.8);
+    const sw6 = seg(t, 13.6, 15.0);
+    $('beam6').style.transform = `rotate(${205 - 55 * E.inOut(sw6)}deg)`;
+    $('lh6').style.opacity = o;
+  }
+}
+window.render = render;
+render(0);
+</script>
+</body>
+</html>

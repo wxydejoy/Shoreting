@@ -37,3 +37,4 @@ android/app/src/main/assets/voiceprint/*.onnx
 /plan/
 hub/_revision.txt
 hub/hub.yaml.*-bak
+*.tsbuildinfo
