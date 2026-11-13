@@ -173,8 +173,33 @@ class _LocalSpeaker(AudioPlayer):
 
     min_buffer_seconds = 0.25
 
+    def callback(self, outdata, frames, time_info, status):
+        # 覆盖 AudioPlayer.callback：缓冲瞬间跟不上时输出静音等合成，
+        # 绝不 CallbackStop 杀流。原版杀流后残余音频全哑（不会说话）、
+        # 重启流有空洞（崩豆子），且僵尸流越攒越多。
+        outdata.fill(0)
+        filled = 0
+        with self.buffer_lock:
+            while filled < frames and self.audio_buffer:
+                buf = self.audio_buffer[0]
+                to_copy = min(frames - filled, len(buf))
+                outdata[filled : filled + to_copy, 0] = buf[:to_copy]
+                filled += to_copy
+                if to_copy == len(buf):
+                    self.audio_buffer.popleft()
+                else:
+                    self.audio_buffer[0] = buf[to_copy:]
+        if not self.audio_buffer and filled < frames:
+            self.drain_event.set()
+            self.playing = False
+
     def start_stream(self):
         import sounddevice as sd
+
+        # 上一条流可能还开着（CallbackStop 只停不关、每句一个请求）：
+        # 不关就漏，攒几十条后 CoreAudio 句柄耗尽，新流 -9986 打不开（502 根源）。
+        if self.stream is not None:
+            self.stop_stream()
 
         device = pick_output_device(sd)
         name = ""
@@ -184,14 +209,24 @@ class _LocalSpeaker(AudioPlayer):
             except Exception:
                 name = str(device)
         print(f"tts play device={device} {name}", flush=True)
-        self.stream = sd.OutputStream(
-            samplerate=self.sample_rate,
-            channels=1,
-            callback=self.callback,
-            blocksize=self.buffer_size,
-            device=device,
-        )
-        self.stream.start()
+        # 偶发 reopen 失败（前一条流刚关设备还没释放）：小退避重试三次
+        last_error: Exception | None = None
+        for attempt in range(3):
+            try:
+                self.stream = sd.OutputStream(
+                    samplerate=self.sample_rate,
+                    channels=1,
+                    callback=self.callback,
+                    blocksize=self.buffer_size,
+                    device=device,
+                )
+                self.stream.start()
+                break
+            except Exception as error:  # noqa: BLE001 - PortAudio 错误形态不一，统一退避
+                last_error = error
+                time.sleep(0.3 * (attempt + 1))
+        else:
+            raise RuntimeError(f"打开输出流失败: {last_error}")
         self.playing = True
         self.drain_event.clear()
 
