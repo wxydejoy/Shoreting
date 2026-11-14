@@ -351,6 +351,7 @@ class Engine:
         expected_gen: int | None = None,
         allow_play: bool | None = None,
         speed: float | None = None,
+        gain: float | None = None,
     ) -> tuple[bytes, int]:
         if self.model is None:
             raise RuntimeError(self.error or "模型还没就绪")
@@ -389,6 +390,9 @@ class Engine:
             for result in self.model.generate(**kwargs):
                 sample_rate = int(getattr(result, "sample_rate", sample_rate) or sample_rate)
                 audio = stretch_audio(np.asarray(result.audio, dtype=np.float32), rate)
+                if gain is not None:
+                    # 请求级音量（听书面板）：缩采样不动系统音量
+                    audio = audio * gain
                 if not chunks:
                     first_ms = max(0, int((time.monotonic() - t0) * 1000))
                 chunks.append(audio)
@@ -677,6 +681,13 @@ def make_handler(
                     voice = body.get("voice")
                     language = body.get("language")
                     speed = clamp_speed(body.get("speed"), engine.speed) if "speed" in body else None
+                    gain = None
+                    if body.get("volume") is not None:
+                        # 请求级音量 0-100 → 采样增益 0-1；缺省不动
+                        try:
+                            gain = max(0.0, min(1.0, float(body.get("volume")) / 100.0))
+                        except (TypeError, ValueError):
+                            gain = None
                     t0 = time.monotonic()
                     try:
                         wav, first_ms = engine.speak(
@@ -685,6 +696,7 @@ def make_handler(
                             str(language) if language else None,
                         allow_play=bool(body.get("play")),
                         speed=speed,
+                        gain=gain,
                         )
                     except InterruptedError:
                         self._json(502, {"error": {"code": "stopped", "message": "已被 /v1/stop 打断"}})
