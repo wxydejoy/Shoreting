@@ -312,17 +312,39 @@ class HubClient(
                 .build()
         }
 
-    private fun execute(
-        request: Request,
-        readTimeoutMs: Long,
-        expectAuthError: Boolean = true,
-    ): String = readText(clientFor(readTimeoutMs).newCall(request), expectAuthError)
+  private fun execute(
+    request: Request,
+    readTimeoutMs: Long,
+    expectAuthError: Boolean = true,
+  ): String = retrying(request, readTimeoutMs) { call -> readText(call, expectAuthError) }
 
-    private fun executeBytes(
-        request: Request,
-        readTimeoutMs: Long,
-        expectAuthError: Boolean = true,
-    ): ByteArray = readBytes(clientFor(readTimeoutMs).newCall(request), expectAuthError)
+  private fun executeBytes(
+    request: Request,
+    readTimeoutMs: Long,
+    expectAuthError: Boolean = true,
+  ): ByteArray = retrying(request, readTimeoutMs) { call -> readBytes(call, expectAuthError) }
+
+  /**
+   * 幂等 GET 的「换条连接再来一次」。
+   *
+   * Hub 的 keep-alive 只有 5 秒（响应头 `Keep-Alive: timeout=5`），而 OkHttp 手里的空闲连接
+   * 要留 5 分钟。只要两次请求之间隔了 5 秒以上（屏幕休眠、重连退避、Wi-Fi 抖动恢复、
+   * 长轮询超时），下一次请求就会撞上服务端早已关掉的连接，报
+   * `unexpected end of stream on http://…`——连接是死的，只是客户端还没察觉。
+   * 这里配的是 `retryOnConnectionFailure(false)`，所以这类必然自愈的失败会直接冒到主屏
+   * 横幅上（2026-11-15 桌面屏卡在「连不上 Hub」数小时的根因之一）。
+   *
+   * 只对 GET 重试一次：换连接一定能通。POST（点灯、场景、说话）不重试，避免副作用翻倍。
+   */
+  private inline fun <T> retrying(request: Request, readTimeoutMs: Long, block: (Call) -> T): T {
+    val client = clientFor(readTimeoutMs)
+    return try {
+      block(client.newCall(request))
+    } catch (e: HubNetworkException) {
+      if (request.method != "GET") throw e
+      block(client.newCall(request))
+    }
+  }
 
     private fun readText(call: Call, expectAuthError: Boolean = true): String {
         val response = try {

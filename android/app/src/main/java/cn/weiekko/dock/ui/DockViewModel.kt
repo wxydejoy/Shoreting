@@ -222,10 +222,13 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
     val screenCommands: SharedFlow<ScreenCommand> = _screenCommands.asSharedFlow()
 
     private var pollJob: Job? = null
+    private var pollWatchdogJob: Job? = null
     private var miniPollJob: Job? = null
     private var hubSleepJob: Job? = null
     private var listeningJob: Job? = null
     private var disconnectedAt: Long? = null
+    /** 上一次成功拿到 snapshot 的时刻（elapsedRealtime）；轮询看门狗按它判活。 */
+    private var lastPollOkAt = SystemClock.elapsedRealtime()
     /** 上一次看到的 snapshot.seq；非空说明 Hub 支持长轮询。 */
     private var hubSeq: Int? = null
     private var tileLookJob: Job? = null
@@ -1538,8 +1541,10 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
         }
         pollJob = viewModelScope.launch {
             hubSeq = null
+            lastPollOkAt = SystemClock.elapsedRealtime()
             pullSnapshot(connection, showLoading = _ui.value.snapshot == null)
             while (isActive) {
+                try {
                 val down = disconnectedAt != null
                 if (down) {
                     delay(_ui.value.hubReconnectSec.coerceIn(5, 120) * 1000L)
@@ -1566,6 +1571,35 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
                     // Hub 秒回（老版本把参数当空气、或 seq 抖了一下）时别打成忙等
                     delay(LONG_POLL_MIN_GAP_MS - spent)
                 }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    // 一轮里的意外异常不该带走整条轮询：以前直接冒出去，coroutine 静默死掉，
+                    // 主屏就永久停在最后那条错误横幅上，只能重启 App（2026-11-15 现场）。
+                    Log.w("DockVM", "poll loop iteration failed: ${e.message}", e)
+                    delay(POLL_RETRY_MS)
+                }
+            }
+        }
+        startPollWatchdog()
+    }
+
+    /** 看门狗：轮询超过 [POLL_STALL_MS] 没成功拿到过快照，就重建轮询。
+     *
+     * 桌面屏是 7×24 常亮的，卡住一次没人看得见、也没人手点重启，所以让它自己活过来。
+     * 只在一次重启之后仍无进展才会再触发（每次重启都会把 lastPollOkAt 重置），不会打转。
+     */
+    private fun startPollWatchdog() {
+        pollWatchdogJob?.cancel()
+        pollWatchdogJob = viewModelScope.launch {
+            while (isActive) {
+                delay(POLL_WATCHDOG_MS)
+                val connection = _ui.value.connection
+                if (!_ui.value.hubEnabled || _ui.value.preview || !connection.isConfigured) continue
+                val silent = SystemClock.elapsedRealtime() - lastPollOkAt
+                if (silent < POLL_STALL_MS) continue
+                Log.w("DockVM", "poll stalled ${silent}ms, restarting polling")
+                restartPolling(connection)
             }
         }
     }
@@ -1597,6 +1631,7 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
         }
         result.fold(
             onSuccess = { snapshot ->
+                lastPollOkAt = SystemClock.elapsedRealtime()
                 hubSeq = snapshot.seq
                 val banner = when {
                     snapshot.hub.isLoginRequired() ->
@@ -1678,6 +1713,8 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun handleFailure(error: Throwable) {
         if (error is CancellationException) throw error
+        // 以前这条链上一行日志都没有，出问题只能靠猜（2026-11-15 排查时 logcat 全空）。
+        Log.w("DockVM", "hub poll failed: ${error.message}")
         val unauthorized = error is HubException && error.isUnauthorized
         val login = error is HubException && error.isLoginRequired
         _ui.update {
@@ -1848,6 +1885,12 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
         const val POLL_PC_MS = 3_000L
         const val LONG_POLL_SEC = 25
         const val LONG_POLL_MIN_GAP_MS = 800L
+        /** 一轮轮询抛意外异常后的喘息，别把 CPU 打满也别静默退出。 */
+        const val POLL_RETRY_MS = 2_000L
+        /** 看门狗巡检间隔。 */
+        const val POLL_WATCHDOG_MS = 15_000L
+        /** 超过这么久没成功拿到快照就重建轮询（正常最坏也就长轮询 25s + 重连退避）。 */
+        const val POLL_STALL_MS = 60_000L
 
         /** B2：hub 报「她在说」时的抑制保活窗。比最坏轮询间隔（长轮询 25s + 0.8s gap）宽。 */
         const val SPEAK_SUPPRESS_MS = 30_000L
