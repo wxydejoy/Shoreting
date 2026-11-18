@@ -60,6 +60,8 @@ class WakeWordService : Service() {
     /** 断句用的神经 VAD；装不上就退回 RMS 门。 */
     @Volatile
     private var speechVad: SpeechVad? = null
+    /** 「免唤醒窗内开始听 / 插话」的自适应音量门（跟底噪走，见 [MicGate]）。 */
+    private val micGate = MicGate()
     /** 带热词装不起来过，就别每句话都再试一遍。 */
     @Volatile
     private var hotwordsDisabled = false
@@ -507,14 +509,20 @@ class WakeWordService : Service() {
                     spotter.reset(wakeStream)
                 }
             } else {
+                // 这一帧的音量算一次，门限和诊断都用它
+                val idleRms = audioRms(samples)
+                // 底噪只在「她没在说」的空闲帧上跟：她说话那几秒麦克风里是喇叭声，
+                // 拿它当底噪会把门一路顶高，越说越听不见人（MicGate 注释有实测数据）。
+                if (!ConversationBus.speaking(now)) micGate.observe(idleRms)
                 // 对话窗口内：不用喊守岸人，持续人声够 300ms 就直接进听写。
                 // 她正在说话时此门必须关：自己的 TTS 出喇叭再进麦，转出来全是
                 // 「受害人/小安人」这类乱码，喂给大脑她回「嗯。」，出声又被
                 // 听到——自闻死循环。插话走下面的 barge 高门，别从这儿过。
                 if (ConversationBus.bypass(now) && !ConversationBus.speaking(now)) {
-                    if (audioRms(samples) >= VAD_RMS) vadMs += dtMs else vadMs = 0L
+                    if (idleRms >= micGate.speechRms) vadMs += dtMs else vadMs = 0L
                     if (vadMs >= VAD_TRIGGER_MS) {
                         vadMs = 0L
+                        Log.i(TAG, "bypass heard rms=%.4f gate=%.4f".format(idleRms, micGate.speechRms))
                         onHeardSpeech()
                     }
                 } else {
@@ -525,12 +533,12 @@ class WakeWordService : Service() {
                 // 念整本小说时再抬一档（B2）：她那会儿是一句接一句地大声念。
                 if (!capturing && ConversationBus.speaking(now)) {
                     val reading = ConversationBus.reading(now)
-                    val gateRms = if (reading) BARGE_READING_RMS else BARGE_RMS
+                    val gateRms = if (reading) maxOf(BARGE_READING_RMS, micGate.bargeRms) else micGate.bargeRms
                     val gateMs = if (reading) BARGE_READING_TRIGGER_MS else BARGE_TRIGGER_MS
-                    if (audioRms(samples) >= gateRms) bargeMs += dtMs else bargeMs = 0L
+                    if (idleRms >= gateRms) bargeMs += dtMs else bargeMs = 0L
                     if (bargeMs >= gateMs) {
                         bargeMs = 0L
-                        Log.i(TAG, "barge in (reading=$reading)")
+                        Log.i(TAG, "barge in (reading=$reading) rms=%.4f gate=%.4f".format(idleRms, gateRms))
                         onHeardSpeech(barge = true)
                     }
                 } else {
@@ -558,6 +566,7 @@ class WakeWordService : Service() {
                                     Log.d(
                                         TAG,
                                         "kws listening rms=${audioRms(samples)} " +
+                                            "noise=${micGate.noiseFloor} gate=${micGate.speechRms} " +
                                             "tokens=${result.tokens.size} " +
                                             "bypass=${ConversationBus.bypass(now)} " +
                                             "speaking=${ConversationBus.speaking(now)}",
@@ -904,13 +913,13 @@ class WakeWordService : Service() {
         private const val KWS_TRACE_MS = 5_000L
         private const val CHIME_SKIP_MS = 500L
         private const val VAD_TRIGGER_MS = 300L
-        // RMS 门按 MIC_GAIN 之前的原始电平标定（×4 增益）：
-        // 0.020/0.028 × 4，比 ×3 时代整体下探一档——极小声也要能进对话/打断
-        private const val VAD_RMS = 0.080f
+        // 「免唤醒窗内开始听 / 插话」的音量门不再写死：固定 0.08 / 0.112 是按
+        // 「说话 ≈ 0.02 原始电平」标定的，而真机日志（5202 个采样）里正常说话只有
+        // 0.03–0.07，门本身就比说话高——体感就是「不够灵敏、要凑近喊」。
+        // 现在跟房间底噪按倍数走，见 [MicGate]。这里只留插话的持续时长。
         private const val BARGE_TRIGGER_MS = 800L
-        private const val BARGE_RMS = 0.112f
         // 朗读（F10 整本小说）时她自己在连续大声念，喇叭声从桌面绕回麦克风
-        // 足够把上面那道门顶开——每 20 秒就是一条几十字的「用户输入」。
+        // 足够把自适应门顶开——每 20 秒就是一条几十字的「用户输入」。
         // 念书期间只认更大声、更久的插话，剩下的交给 EchoGuard 按字数丢。
         private const val BARGE_READING_TRIGGER_MS = 1_400L
         private const val BARGE_READING_RMS = 0.24f
