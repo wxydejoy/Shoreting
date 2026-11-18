@@ -13,16 +13,19 @@ package cn.weiekko.dock.voice
  * 按倍数走，并夹在上下限之间：
  * - 底噪用非对称 EMA 跟（往下跟得快、往上跟得慢），只在「她没在说、我也没在听」
  *   的空闲帧上喂，免得把用户说话或她自己的喇叭声当成底噪把门顶上去；
- * - 说话门 = 底噪 × 14，夹 [0.020, 0.060]——这一路是真放开了：原来固定 0.08
- *   比正常说话还高，回完一句接着说几乎进不去；
- * - 插话门 = 底噪 × 30，夹 [0.110, 0.200]——**不跟着降**。她说话时喇叭声绕回
- *   麦克风实测有 ~0.10（2026-11-18 日志 rms=0.106），门压下去就是她一边说自己
- *   一边把自己打断；
+ * - 说话门 = 底噪 × 10，夹 [0.022, 0.040]。上限刻意压到 0.040：2026-11-18 用
+ *   设备喇叭回放并逐档衰减实测，唤醒词在 gain=0.125（rms≈0.032）还能唤醒、
+ *   到 0.0625（≈0.016）才失效；而门若停在 0.05 就会「能喊醒、接着说接不住」——
+ *   同一个人同一句话，进窗反而被挡。让门与唤醒能力对齐，才是「灵敏」；
+ * - 插话门 = 底噪 × 30，夹 [0.110, 0.200]——**不跟着降**。网关的 chat 走
+ *   `play_only`（她的话由 Mac 的 keeper-tts 出声，k20 只出字幕），实测绕回麦克风
+ *   只有 0.008；可一旦改成本机播放，设备喇叭自播自收实测会到 0.25–0.50，
+ *   门压下去就是她一边说自己一边把自己打断。所以这一路保守留在高位；
  * - 说话门保留 300ms 持续、插话门保留 800ms 持续作为防误触的兜底（在调用方）。
  */
 internal class MicGate(
-    private val speechMin: Float = 0.020f,
-    private val speechMax: Float = 0.060f,
+    private val speechMin: Float = 0.022f,
+    private val speechMax: Float = 0.040f,
     private val bargeMin: Float = 0.110f,
     private val bargeMax: Float = 0.200f,
     startNoise: Float = 0.002f,
@@ -47,7 +50,7 @@ internal class MicGate(
     }
 
     private companion object {
-        const val SPEECH_FACTOR = 14f
+        const val SPEECH_FACTOR = 10f
         const val BARGE_FACTOR = 30f
         /** 底噪往下跟得快（安静下来别还挂着上个房间的门），往上慢（别被一句话带跑）。 */
         const val DOWN_RATE = 0.10f
