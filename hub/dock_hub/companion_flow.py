@@ -107,11 +107,16 @@ QUESTION_WINDOW_MS = 20_000
 STATEMENT_WINDOW_MS = 8_000
 
 
-def listen_policy(text: str) -> dict[str, int]:
+def listen_policy(text: str, kind: str = "") -> dict[str, Any]:
+    """kind 告诉手机「下一句在等什么」，UI 才能亮出对应的状态：
+    confirm=电源两步确认等「确认」，clarify=设备没听清等回答，缺省=普通接话。"""
     t = (text or "").strip()
     wait = min(len(t) * 260 + 1500, 20_000)
     open_ms = QUESTION_WINDOW_MS if re.search(r"[？?]", t) else STATEMENT_WINDOW_MS
-    return {"wait_ms": wait, "open_ms": open_ms}
+    out: dict[str, Any] = {"wait_ms": wait, "open_ms": open_ms}
+    if kind:
+        out["kind"] = kind
+    return out
 
 
 class ChatFlowMixin:
@@ -380,7 +385,14 @@ class ChatFlowMixin:
     ) -> dict[str, Any]:
         self._ready = True
         self._ready_at = time.monotonic()
-        listen = listen_policy(spoken)
+        # 挂起的确认 / 追问都在等用户下一句：把「等什么」随 listen 一起下发，
+        # 手机左下角才知道该显示「在等你确认」还是「在听 · 直接说」。
+        wait_kind = ""
+        if self._pending_power is not None:
+            wait_kind = "confirm"
+        elif self._pending_clarify is not None and not self._pending_clarify.expired():
+            wait_kind = "clarify"
+        listen = listen_policy(spoken, wait_kind)
         audio_id = None
         cue_as_we_go = self.tts.configured and not self.tts.deliver
         if not cue_as_we_go:

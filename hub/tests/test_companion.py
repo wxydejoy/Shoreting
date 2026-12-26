@@ -286,8 +286,10 @@ class CompanionLogicTest(unittest.TestCase):
         listen = asked.get("listen") or {}
         self.assertEqual(listen.get("open_ms"), 20_000)  # 「要关哪个？」是问句
         self.assertGreater(listen.get("wait_ms", 0), 0)
+        self.assertEqual(listen.get("kind"), "clarify")  # 设备没听清：手机显示「在等你回答」
         done = comp.chat({"text": "台灯", "id": "t2"})
         self.assertEqual(done["listen"]["open_ms"], 8_000)  # 「好。」是陈述句
+        self.assertNotIn("kind", done["listen"])
 
     def test_filler_input_is_silent(self) -> None:
         # 自闻/噪音转出来的「嗯」不进大脑、不出声、不开新一轮——

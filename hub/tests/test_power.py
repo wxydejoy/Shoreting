@@ -213,9 +213,11 @@ class CompanionPowerTest(unittest.TestCase):
         comp = self._companion(fired)
         asked = comp.chat({"text": "关电脑", "id": "t1"})
         self.assertIn("确认", asked["text"])
+        self.assertEqual(asked["listen"].get("kind"), "confirm")  # 手机显示「在等你确认」
         self.assertEqual(fired, [])
         done = comp.chat({"text": "确认", "id": "t2"})
         self.assertEqual(done["text"], "好，五秒后关机。")
+        self.assertNotIn("kind", done["listen"])
         self.assertEqual(fired, ["shutdown"])
 
     def test_repeat_same_action_counts_as_confirm(self) -> None:
