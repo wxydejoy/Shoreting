@@ -36,7 +36,6 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import cn.weiekko.dock.data.HubConnection
-import cn.weiekko.dock.power.CameraPresence
 import cn.weiekko.dock.power.DockPower
 import cn.weiekko.dock.power.HubWatchService
 import cn.weiekko.dock.power.ScreenCommand
@@ -72,18 +71,6 @@ class MainActivity : ComponentActivity() {
             )
         }
     }
-    private var cameraPresence: CameraPresence? = null
-    private val requestCamera = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            startDeskCamera()
-        } else {
-            // 不给权限就不做在场检测，开关回落到关
-            viewModel.setDeskPresence(false)
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -156,12 +143,8 @@ class MainActivity : ComponentActivity() {
                 if (!state.prefsReady) return@LaunchedEffect
                 syncWakeWord(state.wakeWordEnabled)
             }
-            LaunchedEffect(state.powerScreen, state.hubSleeping, state.deskSleeping) {
+            LaunchedEffect(state.powerScreen, state.hubSleeping) {
                 applyPowerState()
-            }
-            LaunchedEffect(state.prefsReady, state.deskPresenceEnabled) {
-                if (!state.prefsReady) return@LaunchedEffect
-                syncDeskCamera(state.deskPresenceEnabled)
             }
             LaunchedEffect(state.snapshot) {
                 applyAlarmRamp()
@@ -194,12 +177,10 @@ class MainActivity : ComponentActivity() {
                             composable("home") {
                                 HomeScreen(
                                     state = state,
-                                    media = viewModel.media,
                                     voice = viewModel.voice,
                                     onOpenSettings = { navController.navigate("settings") },
                                     onPower = viewModel::setPower,
                                     onWinClick = viewModel::tapWinApp,
-                                    onMedia = viewModel::sendMedia,
                                     onSelectModule = viewModel::selectModule,
                                     onMoveModule = viewModel::moveModule,
                                     onResizeModule = viewModel::resizeModule,
@@ -226,14 +207,11 @@ class MainActivity : ComponentActivity() {
                                     onSetWeatherEnabled = viewModel::setWeatherEnabled,
                                     onSetWeatherCity = viewModel::setWeatherCity,
                                     onSetWakeWord = viewModel::setWakeWord,
-                                    onSetDeskPresence = viewModel::setDeskPresence,
                                     onSetVoiceprint = viewModel::setVoiceprintEnabled,
                                     onStartVoiceprintEnroll = viewModel::startVoiceprintEnroll,
                                     onCancelVoiceprintEnroll = viewModel::cancelVoiceprintEnroll,
                                     onDeleteVoiceprintSpeaker = viewModel::deleteVoiceprintSpeaker,
                                     onLoadVoiceprint = viewModel::loadVoiceprintSpeakers,
-                                    onSetMirrorEnabled = viewModel::setMirrorEnabled,
-                                    onSetMirrorApps = viewModel::setMirrorApps,
                                     onLoadMemory = viewModel::loadMemory,
                                     onDeleteMemory = viewModel::deleteMemory,
                                     onSetHubEnabled = viewModel::setHubEnabled,
@@ -263,9 +241,7 @@ class MainActivity : ComponentActivity() {
             unregisterReceiver(transcriptReceiver)
             transcriptReceiverRegistered = false
         }
-        stopDeskCamera()
-        super.onDestroy()
-    }
+        super.onDestroy()    }
 
     override fun onStart() {
         super.onStart()
@@ -275,8 +251,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
-        // 人能看见这块屏就是人到了：桌面在暗屏状态下手动解锁，摄像头不一定来得及说
-        viewModel.noteUserInteraction()
         applyPowerState()
     }
 
@@ -287,7 +261,7 @@ class MainActivity : ComponentActivity() {
             DockPower.keepScreenOn(this, false)
             return
         }
-        if (state.hubSleeping || state.deskSleeping) {
+        if (state.hubSleeping) {
             enterHubSleep()
             return
         }
@@ -318,36 +292,6 @@ class MainActivity : ComponentActivity() {
 
     private fun exitHubSleep() {
         DockPower.dimForHubSleep(this, false)
-    }
-
-    private fun syncDeskCamera(enabled: Boolean) {
-        if (!enabled) {
-            stopDeskCamera()
-            return
-        }
-        val granted = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.CAMERA,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            startDeskCamera()
-        } else {
-            requestCamera.launch(Manifest.permission.CAMERA)
-        }
-    }
-
-    private fun startDeskCamera() {
-        if (cameraPresence != null) return
-        val camera = CameraPresence(this, this) { person ->
-            viewModel.onDeskFrame(person)
-        }
-        cameraPresence = camera
-        camera.start()
-    }
-
-    private fun stopDeskCamera() {
-        cameraPresence?.release()
-        cameraPresence = null
     }
 
     private fun handleWakeIntent(intent: Intent?) {

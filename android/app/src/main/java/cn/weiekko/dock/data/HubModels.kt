@@ -17,13 +17,11 @@ data class Snapshot(
     val hub: HubStatus,
     val temperature: Temperature? = null,
     val pc: PcStatus? = null,
-    val media: MediaInfo? = null,
     val companion: CompanionStatus? = null,
     val devices: List<HubDevice> = emptyList(),
     /** 场景（F7）：hub.yaml 里配好的一组开关，主屏摆成按钮。 */
     val scenes: List<Scene> = emptyList(),
     val notify: NotifyState? = null,
-    val mirror: MirrorState? = null,
     /** 访客模式（F26）：开着的时候对话记录都收起来了，屏上留一个小标记。 */
     val guest: GuestState? = null,
     val alarm: AlarmStatus? = null,
@@ -182,28 +180,12 @@ data class NotifyItem(
     val at: String = "",
 )
 
-/** 通知镜像（F35）：白名单应用的通知名单，安卓拿自增 id 去重，见新的就亮一下。 */
-@Serializable
-data class MirrorState(
-    val lastId: Int = 0,
-    val items: List<MirrorItem> = emptyList(),
-)
-
 /** 访客模式（F26）：Hub 一句话开、一句话关、到点自己恢复；这里只管亮个标记。 */
 @Serializable
 data class GuestState(
     val since: String = "",
     val until: String? = null,
     val hours: Double = 0.0,
-)
-
-@Serializable
-data class MirrorItem(
-    val id: Int,
-    val app: String,
-    val title: String = "",
-    val text: String,
-    val at: String = "",
 )
 
 @Serializable
@@ -273,42 +255,6 @@ data class PcGpu(
     val vramUsedGb: Double? = null,
     val vramTotalGb: Double? = null,
 )
-
-@Serializable
-data class MediaInfo(
-    val online: Boolean,
-    val playing: Boolean = false,
-    val title: String? = null,
-    val artist: String? = null,
-    val app: String? = null,
-    val updatedAt: String,
-) {
-    // 同 PcStatus：updatedAt 每次采样都前进，内容没变就不该算「新状态」。
-    override fun equals(other: Any?): Boolean = other is MediaInfo &&
-        online == other.online &&
-        playing == other.playing &&
-        title == other.title &&
-        artist == other.artist &&
-        app == other.app
-
-    override fun hashCode(): Int {
-        var result = online.hashCode()
-        result = 31 * result + playing.hashCode()
-        result = 31 * result + (title?.hashCode() ?: 0)
-        result = 31 * result + (artist?.hashCode() ?: 0)
-        result = 31 * result + (app?.hashCode() ?: 0)
-        return result
-    }
-
-    companion object {
-        fun phoneIdle(): MediaInfo = MediaInfo(
-            online = true,
-            playing = false,
-            app = "手机",
-            updatedAt = "",
-        )
-    }
-}
 
 @Serializable
 data class MiniSnapshot(

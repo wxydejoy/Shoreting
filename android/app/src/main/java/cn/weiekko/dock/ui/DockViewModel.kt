@@ -4,8 +4,6 @@ import cn.weiekko.dock.data.logConnection
 import android.app.Application
 import android.content.ContentResolver
 import android.content.Intent
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
@@ -27,7 +25,6 @@ import cn.weiekko.dock.data.HubDevice
 import cn.weiekko.dock.data.HubException
 import cn.weiekko.dock.data.HubNetworkException
 import cn.weiekko.dock.data.HubPreferences
-import cn.weiekko.dock.data.MediaInfo
 import cn.weiekko.dock.data.MemoryEntry
 import cn.weiekko.dock.data.MiniConnection
 import cn.weiekko.dock.data.ModuleRect
@@ -35,7 +32,6 @@ import cn.weiekko.dock.relay.RelayNotifier
 import cn.weiekko.dock.data.PhoneSettings
 import cn.weiekko.dock.data.PhoneSync
 import cn.weiekko.dock.data.PcStatus
-import cn.weiekko.dock.data.PresenceReporter
 import cn.weiekko.dock.data.Scene
 import cn.weiekko.dock.data.Snapshot
 import android.graphics.BitmapFactory
@@ -56,8 +52,6 @@ import cn.weiekko.dock.data.isLoginRequired
 import cn.weiekko.dock.data.nudge
 import cn.weiekko.dock.data.snap
 import cn.weiekko.dock.data.toWinApp
-import cn.weiekko.dock.media.PhoneMedia
-import cn.weiekko.dock.power.PresenceWatch
 import cn.weiekko.dock.power.ScreenCommand
 import cn.weiekko.dock.voice.AsrHotwords
 import cn.weiekko.dock.voice.ConversationBus
@@ -117,16 +111,10 @@ data class DockUiState(
     val hubSleepDelaySec: Int = HubPreferences.DEFAULT_HUB_SLEEP_DELAY_SEC,
     val hubReconnectSec: Int = HubPreferences.DEFAULT_HUB_RECONNECT_SEC,
     val hubSleeping: Boolean = false,
-    val deskPresenceEnabled: Boolean = false,
-    val deskSleeping: Boolean = false,
     // F5 声纹：谁在说话。开关在本地；花名册和注册进度只服务设置页
     val voiceprintEnabled: Boolean = false,
     val voiceprintSpeakers: List<String> = emptyList(),
     val voiceprintEnroll: VoiceprintBus.EnrollState? = null,
-    val mirrorEnabled: Boolean = false,
-    val mirrorAppsRaw: String = "",
-    // F35 通知镜像：白名单应用的通知，亮在屏幕上，30 秒自己收走
-    val mirrorText: String? = null,
     val wakeWordEnabled: Boolean = true,
     // 免唤醒对话窗是冷状态（开关各一次），留在 UiState；热的听写走 voice 流
     val conversationOpen: Boolean = false,
@@ -160,54 +148,10 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = HubPreferences(application)
     private val client = HubClient()
     private val weatherClient = WeatherClient()
-    private val phoneMedia = PhoneMedia(application)
     private val companionVoice = CompanionVoice(application)
-    private val presenceReporter = PresenceReporter(send = { state ->
-        val connection = prefs.connection.first()
-        if (!currentLink().pollsHub || !connection.isConfigured) return@PresenceReporter false
-        withContext(Dispatchers.IO) {
-            runCatching { client.reportPresence(connection, state) }.isSuccess
-        }
-    })
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
-
-    /** 默认网络的 Wi-Fi 状态变化直接喂给在场上报，不吃轮询节奏（Doze 也兜得住）。 */
-    private fun registerNetworkWatch() {
-        if (networkCallback != null) return
-        val manager = getApplication<Application>()
-            .getSystemService(ConnectivityManager::class.java) ?: return
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(
-                network: android.net.Network,
-                capabilities: NetworkCapabilities,
-            ) {
-                presenceReporter.onWifiChanged(
-                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
-                    SystemClock.elapsedRealtime(),
-                )
-            }
-
-            override fun onLost(network: android.net.Network) {
-                presenceReporter.onWifiChanged(false, SystemClock.elapsedRealtime())
-            }
-        }
-        runCatching { manager.registerDefaultNetworkCallback(callback) }
-            .onSuccess { networkCallback = callback }
-    }
-
-    private fun unregisterNetworkWatch() {
-        val callback = networkCallback ?: return
-        networkCallback = null
-        getApplication<Application>().getSystemService(ConnectivityManager::class.java)
-            ?.unregisterNetworkCallback(callback)
-    }
 
     private val _ui = MutableStateFlow(DockUiState())
     val ui: StateFlow<DockUiState> = _ui.asStateFlow()
-
-    // 高频变的两块单独放，读的人只在叶子节点收集，别让主屏每秒重跑一遍
-    private val _media = MutableStateFlow(MediaInfo.phoneIdle())
-    val media: StateFlow<MediaInfo> = _media.asStateFlow()
 
     private val _voice = MutableStateFlow(VoiceState())
     val voice: StateFlow<VoiceState> = _voice.asStateFlow()
@@ -243,18 +187,10 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
     private var conversationJob: Job? = null
     private var voiceTurnAt = 0L
     private var subtitleAt = 0L
-    private var deskWatch: PresenceWatch? = null
 
     init {
         _ui.update {
             it.copy(backgroundPageUrl = (getApplication() as? DockApp)?.backgrounds?.pageUrl)
-        }
-        registerNetworkWatch()
-        viewModelScope.launch {
-            while (isActive) {
-                _media.value = phoneMedia.snapshot()
-                delay(PHONE_MEDIA_MS)
-            }
         }
         viewModelScope.launch {
             prefs.videoUri.collect { uri ->
@@ -290,23 +226,6 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefs.wakeWordEnabled.collect { enabled ->
                 _ui.update { it.copy(wakeWordEnabled = enabled) }
-            }
-        }
-        viewModelScope.launch {
-            prefs.deskPresenceEnabled.collect { enabled ->
-                _ui.update { it.copy(deskPresenceEnabled = enabled) }
-                if (!enabled) stopDeskWatch()
-                else startDeskWatch()
-            }
-        }
-        viewModelScope.launch {
-            prefs.mirrorEnabled.collect { enabled ->
-                _ui.update { it.copy(mirrorEnabled = enabled) }
-            }
-        }
-        viewModelScope.launch {
-            prefs.mirrorApps.collect { apps ->
-                _ui.update { it.copy(mirrorAppsRaw = apps.joinToString(", ")) }
             }
         }
         viewModelScope.launch {
@@ -486,13 +405,6 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 在场检测（F24）总开关：默认关，开了 MainActivity 才去要摄像头权限。 */
-    fun setDeskPresence(enabled: Boolean) {
-        viewModelScope.launch {
-            prefs.saveDeskPresenceEnabled(enabled)
-        }
-    }
-
     /** 声纹（F5）总开关：默认关。开了也只在手机本地比对，音频不出设备。 */
     fun setVoiceprintEnabled(enabled: Boolean) {
         viewModelScope.launch {
@@ -532,72 +444,7 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun voiceprintFile() = File(getApplication<Application>().filesDir, "voiceprint.json")
 
-    /** 通知镜像（F35）：开关与白名单。默认关。 */
-    fun setMirrorEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            prefs.saveMirrorEnabled(enabled)
-        }
-    }
-
-    fun setMirrorApps(raw: String) {
-        viewModelScope.launch {
-            prefs.saveMirrorApps(raw)
-        }
-    }
-
-    /** 摄像头每一帧的「有人 / 没人」从这里进来（相机分析线程）。 */
-    fun onDeskFrame(person: Boolean) {
-        deskWatch?.onFrame(person, SystemClock.elapsedRealtime())
-    }
-
-    /** 人自己解锁 / 说话了：算在场，但不发问候边沿（她多半正在说话）。 */
-    fun noteUserInteraction() {
-        deskWatch?.noteActivity(SystemClock.elapsedRealtime())
-        if (_ui.value.deskSleeping) {
-            _ui.update { it.copy(deskSleeping = false) }
-        }
-    }
-
-    private fun startDeskWatch() {
-        if (deskWatch != null) return
-        deskWatch = PresenceWatch(
-            onPresent = { awayMs -> viewModelScope.launch { onDeskReturned(awayMs) } },
-            onAway = { viewModelScope.launch { onDeskLeft() } },
-        )
-    }
-
-    private fun stopDeskWatch() {
-        deskWatch = null
-        if (_ui.value.deskSleeping) {
-            _ui.update { it.copy(deskSleeping = false) }
-        }
-    }
-
-    private fun onDeskReturned(awayMs: Long) {
-        if (!_ui.value.deskPresenceEnabled) return
-        _ui.update { it.copy(deskSleeping = false) }
-        viewModelScope.launch(Dispatchers.IO) {
-            val connection = prefs.connection.first()
-            if (!currentLink().pollsHub || !connection.isConfigured) return@launch
-            runCatching {
-                client.reportDesk(connection, present = true, awaySec = (awayMs / 1000L).toInt())
-            }
-        }
-    }
-
-    private fun onDeskLeft() {
-        if (!_ui.value.deskPresenceEnabled) return
-        closeConversation()
-        _ui.update { it.copy(deskSleeping = true) }
-        viewModelScope.launch(Dispatchers.IO) {
-            val connection = prefs.connection.first()
-            if (!currentLink().pollsHub || !connection.isConfigured) return@launch
-            runCatching { client.reportDesk(connection, present = false) }
-        }
-    }
-
     fun onWakeWord(keyword: String = WakeKeywords.PHRASE, turnId: String = "") {
-        noteUserInteraction()
         val interrupting = _ui.value.companionBusy ||
             !_ui.value.companionReply.isNullOrBlank() ||
             !_ui.value.companionHeard.isNullOrBlank()
@@ -995,20 +842,6 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendMedia(action: String) {
-        if (action !in MEDIA_ACTIONS) return
-        val before = _media.value
-        phoneMedia.dispatch(action)
-        _media.value = when (action) {
-            "toggle" -> before.copy(playing = !before.playing)
-            else -> before.copy(playing = true)
-        }
-        viewModelScope.launch {
-            delay(400)
-            _media.value = phoneMedia.snapshot()
-        }
-    }
-
     fun companionReady(): Boolean {
         val state = _ui.value
         return state.snapshot?.companion?.ready == true
@@ -1283,7 +1116,6 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         closeConversation()
         companionVoice.release()
-        unregisterNetworkWatch()
         super.onCleared()
     }
 
@@ -1361,30 +1193,8 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 通知镜像（F35）：比已亮过的 id 新的就亮一下，30 秒自己收走。 */
-    private var mirrorJob: Job? = null
-    private fun consumeMirror(snapshot: Snapshot) {
-        val mirror = snapshot.mirror ?: return
-        if (mirror.lastId <= 0) return
-        viewModelScope.launch {
-            val seen = prefs.lastMirrorId.first()
-            if (mirror.lastId > seen) prefs.saveLastMirrorId(mirror.lastId)
-            val newest = mirror.items.lastOrNull { it.id > seen } ?: return@launch
-            val text = if (newest.title.isBlank()) newest.text else "${newest.title}：${newest.text}"
-            _ui.update { it.copy(mirrorText = text) }
-            mirrorJob?.cancel()
-            mirrorJob = viewModelScope.launch {
-                delay(mirrorVisibleMs)
-                _ui.update { if (it.mirrorText == text) it.copy(mirrorText = null) else it }
-            }
-        }
-    }
-
     /** 对讲捷径（F33 正向）：说「对讲，饭好了」——话从书桌喇叭出来，不经大脑。 */
     private val intercomPrefix = Regex("^(?:对讲|广播|喇叭说)[，,：:.\\s]+(.+)$")
-
-    /** 通知镜像（F35）在屏上停多久：临时浮层 ≤30 秒，主屏信息层级的硬规矩。 */
-    private val mirrorVisibleMs = 30_000L
 
     /**
      * 熔屏请求（协议增补提案）：网关审批过（lockEnabled）的 /v1/lock 会进快照。
@@ -1645,9 +1455,7 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
                     .map { it.toWinApp() }
                 noteHubUp()
                 noteDeskPc(snapshot.pc?.online)
-                presenceReporter.onPoll(onWifi = onWifi(), reachable = true, nowMs = SystemClock.elapsedRealtime())
                 consumeRelay(snapshot)
-                consumeMirror(snapshot)
                 consumeLock(snapshot)
                 applyPhoneConfig(snapshot.phone)
                 // 设备名进 ASR 热词：主屏上叫什么，嘴上就该听得懂什么。
@@ -1682,11 +1490,6 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
             },
             onFailure = { error ->
                 handleFailure(error)
-                presenceReporter.onPoll(
-                    onWifi = onWifi(),
-                    reachable = error !is HubNetworkException,
-                    nowMs = SystemClock.elapsedRealtime(),
-                )
                 _ui.update { it.copy(loading = false, stale = it.snapshot != null) }
             },
         )
@@ -1744,15 +1547,6 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
         hubSleepJob?.cancel()
         hubSleepJob = null
         // 唤醒交给 noteDeskPc：只有 Windows 又开机了才该醒。
-    }
-
-    /** 当前默认网络走不走 Wi-Fi；没有活动网络（纯蜂窝断开）也算不在家。 */
-    private fun onWifi(): Boolean {
-        val manager = getApplication<Application>()
-            .getSystemService(ConnectivityManager::class.java) ?: return false
-        val network = manager.activeNetwork ?: return false
-        val caps = manager.getNetworkCapabilities(network) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
 
     // ---------------- 工作判定：只看 Windows 探针的 pc.online ----------------
@@ -1884,8 +1678,7 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
         const val POLL_MS = 20_000L
         const val POLL_PC_MS = 3_000L
         const val LONG_POLL_SEC = 25
-        const val LONG_POLL_MIN_GAP_MS = 800L
-        /** 一轮轮询抛意外异常后的喘息，别把 CPU 打满也别静默退出。 */
+        const val LONG_POLL_MIN_GAP_MS = 800L        /** 一轮轮询抛意外异常后的喘息，别把 CPU 打满也别静默退出。 */
         const val POLL_RETRY_MS = 2_000L
         /** 看门狗巡检间隔。 */
         const val POLL_WATCHDOG_MS = 15_000L
@@ -1894,7 +1687,6 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
 
         /** B2：hub 报「她在说」时的抑制保活窗。比最坏轮询间隔（长轮询 25s + 0.8s gap）宽。 */
         const val SPEAK_SUPPRESS_MS = 30_000L
-        const val PHONE_MEDIA_MS = 1_000L
         const val FRAME_PHOTO_MS = 45_000L
         const val WEATHER_OK_MS = 20 * 60 * 1000L
         const val WEATHER_RETRY_MS = 90 * 1000L
@@ -1904,7 +1696,6 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
         const val VOICE_HOLD_MS = 2_200L
         const val VOICE_MISS_MS = 1_200L
         const val SUBTITLE_MS = 12_000L
-        val MEDIA_ACTIONS = setOf("toggle", "next", "previous")
     }
 
     private fun resolveVideoUri(stored: String): String? {

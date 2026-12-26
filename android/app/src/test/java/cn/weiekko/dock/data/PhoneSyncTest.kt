@@ -145,7 +145,7 @@ class PhoneSyncTest {
             rev = 3,
             modules = mapOf(
                 "Clock" to PhoneLayoutRect(0.1f, 0.2f, 0.5f, 0.4f),
-                "Media" to PhoneLayoutRect(visible = false),
+                "Weather" to PhoneLayoutRect(visible = false),
                 "Bogus" to PhoneLayoutRect(x = 5f, y = -3f, w = 9f, h = 9f),
             ),
         )
@@ -154,9 +154,9 @@ class PhoneSyncTest {
         assertEquals(0.1f, clock.x, 1e-6f)
         assertEquals(0.4f, clock.h, 1e-6f)
         // 占位矩形（w/h 归零）：位置清零、显隐保留
-        val media = requireNotNull(layout.modules["Media"])
-        assertEquals(0f, media.w, 1e-6f)
-        assertEquals(false, media.visible)
+        val weather = requireNotNull(layout.modules["Weather"])
+        assertEquals(0f, weather.w, 1e-6f)
+        assertEquals(false, weather.visible)
         // 越界值夹到 0..1
         val bogus = requireNotNull(layout.modules["Bogus"])
         assertEquals(1f, bogus.x, 1e-6f)

@@ -16,7 +16,7 @@ class ModuleCatalogTest {
     @Test
     fun catalogCoversLegacySlotIds() {
         // 老枚举名一个都不能少，否则旧设备存的布局键读不出来
-        val expected = setOf("Clock", "Pc", "Win0", "Win1", "Win2", "Device0", "Device1", "Media", "Weather", "Indoor")
+        val expected = setOf("Clock", "Pc", "Win0", "Win1", "Win2", "Device0", "Device1", "Weather", "Indoor")
         assertEquals(expected, ModuleCatalog.all.map { it.id }.toSet())
     }
 
@@ -29,7 +29,7 @@ class ModuleCatalogTest {
         // 单例种类没有序号
         ModuleCatalog.ofType(ModuleType.Clock).forEach { assertEquals(-1, it.index) }
         assertTrue(ModuleType.Win.multiInstance)
-        assertFalse(ModuleType.Media.multiInstance)
+        assertFalse(ModuleType.Weather.multiInstance)
     }
 
     @Test
@@ -61,8 +61,8 @@ class ModuleCatalogTest {
         assertEquals(0.2f, moved.rect("Win0")!!.x, 1e-4f)
 
         // 占位（几乎零尺寸）存成全零：不可见但保留 visible/chrome 的意图
-        val hidden = layout.with("Media", ModuleRect(x = 0.1f, y = 0.1f, w = 0.01f, h = 0.01f, visible = false, chrome = false))
-        val stored = hidden.rect("Media")!!
+        val hidden = layout.with("Weather", ModuleRect(x = 0.1f, y = 0.1f, w = 0.01f, h = 0.01f, visible = false, chrome = false))
+        val stored = hidden.rect("Weather")!!
         assertEquals(0f, stored.w, 1e-6f)
         assertFalse(stored.visible)
         assertFalse(stored.chrome)
@@ -75,15 +75,15 @@ class ModuleCatalogTest {
         val user = DockLayout(
             modules = mapOf(
                 "Clock" to ModuleRect(x = 0.1f, y = 0.1f, w = 0.5f, h = 0.5f),
-                "Media" to ModuleRect(x = 0f, y = 0f, w = 0f, h = 0f, visible = false),
+                "Weather" to ModuleRect(x = 0f, y = 0f, w = 0f, h = 0f, visible = false),
             ),
         )
 
         val merged = user.mergedWith(defaults)
         assertEquals(0.1f, merged.rect("Clock")!!.x, 1e-4f)
-        val media = merged.rect("Media")!!
-        assertFalse(media.visible)
-        assertEquals(defaults.rect("Media")!!.x, media.x, 1e-4f)
+        val weather = merged.rect("Weather")!!
+        assertFalse(weather.visible)
+        assertEquals(defaults.rect("Weather")!!.x, weather.x, 1e-4f)
     }
 
     @Test

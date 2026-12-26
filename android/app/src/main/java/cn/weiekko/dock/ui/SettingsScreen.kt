@@ -99,14 +99,11 @@ fun SettingsScreen(
     onSetWeatherEnabled: (Boolean) -> Unit = {},
     onSetWeatherCity: (String) -> Unit = {},
     onSetWakeWord: (Boolean) -> Unit = {},
-    onSetDeskPresence: (Boolean) -> Unit = {},
     onSetVoiceprint: (Boolean) -> Unit = {},
     onStartVoiceprintEnroll: (String) -> Unit = {},
     onCancelVoiceprintEnroll: () -> Unit = {},
     onDeleteVoiceprintSpeaker: (String) -> Unit = {},
     onLoadVoiceprint: () -> Unit = {},
-    onSetMirrorEnabled: (Boolean) -> Unit = {},
-    onSetMirrorApps: (String) -> Unit = {},
     onLoadMemory: () -> Unit = {},
     onDeleteMemory: (String) -> Unit = {},
     onSetHubEnabled: (Boolean) -> Unit = {},
@@ -448,19 +445,6 @@ fun SettingsScreen(
                     Text("编辑布局")
                 }
                 Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = {
-                        context.startActivity(
-                            Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = MaterialTheme.shapes.medium,
-                ) {
-                    Text("媒体通知使用权")
-                }
-                Spacer(Modifier.height(4.dp))
                 ModuleCatalog.all.forEach { slot ->
                     val rect = state.layout.rect(slot.id)
                     val visible = rect?.visible ?: true
@@ -882,40 +866,6 @@ fun SettingsScreen(
             }
         }
         Spacer(Modifier.height(20.dp))
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = colors.surface,
-            shape = MaterialTheme.shapes.large,
-        ) {
-            Column(Modifier.padding(20.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("在场检测（摄像头）", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            if (state.deskPresenceEnabled) {
-                                "已开。有人亮屏，离座 5 分钟压暗，回座她会说一句。"
-                            } else {
-                                "已关。打开后需要摄像头权限。画面不出设备、不存储。"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    Switch(
-                        checked = state.deskPresenceEnabled,
-                        onCheckedChange = onSetDeskPresence,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.onPrimary,
-                            checkedTrackColor = colors.primary,
-                        ),
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(20.dp))
         // F5 声纹：谁在说话。音频不出设备，只把本地认出的称呼发给 Hub。
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -993,62 +943,6 @@ fun SettingsScreen(
                             Text(if (enroll.saved) "完成" else "取消")
                         }
                     }
-                }
-            }
-        }
-        Spacer(Modifier.height(20.dp))
-        // F35 通知镜像：默认关。「哪些消息值得打断」很难调，白名单一个一个填。
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = colors.surface,
-            shape = MaterialTheme.shapes.large,
-        ) {
-            Column(Modifier.padding(20.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("通知镜像", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            if (state.mirrorEnabled) {
-                                "已开。白名单应用来通知时，书桌顶部亮一下，30 秒自己收走。只亮不念。"
-                            } else {
-                                "已关。屏幕全屏当摆件时，系统的横幅根本看不见；开了才会把白名单应用的通知亮出来。"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    Switch(
-                        checked = state.mirrorEnabled,
-                        onCheckedChange = onSetMirrorEnabled,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.onPrimary,
-                            checkedTrackColor = colors.primary,
-                        ),
-                    )
-                }
-                if (state.mirrorEnabled) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "白名单（包名，逗号或换行分开），例如 com.tencent.mm",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    var mirrorDraft by remember(state.mirrorAppsRaw) { mutableStateOf(state.mirrorAppsRaw) }
-                    OutlinedTextField(
-                        value = mirrorDraft,
-                        onValueChange = { mirrorDraft = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 1,
-                        maxLines = 3,
-                        placeholder = { Text("com.tencent.mm, com.yourapp") },
-                        trailingIcon = {
-                            TextButton(onClick = { onSetMirrorApps(mirrorDraft) }) { Text("保存") }
-                        },
-                    )
                 }
             }
         }

@@ -58,15 +58,6 @@ object DemoSnapshot {
         WinApp(id = "terminal", name = "终端", icon = "terminal"),
     )
 
-    val media = MediaInfo(
-        online = true,
-        playing = true,
-        title = "Night Drive",
-        artist = "Demo",
-        app = "Music",
-        updatedAt = "2026-08-15T16:00:00Z",
-    )
-
     fun create(): Snapshot = Snapshot(
         protocol = 1,
         hub = HubStatus(name = "岸亭", mijia = "ok"),
@@ -86,7 +77,6 @@ object DemoSnapshot {
             gpu = PcGpu(name = "RTX 4070", percent = 12.0, tempCelsius = 49.0),
             fps = 144.0,
         ),
-        media = media,
         companion = CompanionStatus(ready = true),
         devices = listOf(
             HubDevice(

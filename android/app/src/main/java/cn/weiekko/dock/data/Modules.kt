@@ -9,7 +9,6 @@ enum class ModuleType {
     Pc,
     Win,
     Device,
-    Media,
     Weather,
     Indoor,
     ;
@@ -120,12 +119,6 @@ object ModuleCatalog {
             label = "设备 2",
             index = 1,
             defaultRect = { c -> c.rect(c.rightX, c.leftY + c.tileH + c.gap, c.tileW, c.tileH) },
-        ),
-        ModuleSlot(
-            id = "Media",
-            type = ModuleType.Media,
-            label = "媒体",
-            defaultRect = { c -> c.rect(c.rightX, c.leftY + (c.tileH + c.gap) * 2f, c.tileW, c.tileH) },
         ),
         ModuleSlot(
             id = "Weather",

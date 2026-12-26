@@ -87,19 +87,6 @@ internal fun BoxScope.ScreenOverlays(
         )
     }
 
-    // 通知镜像（F35）：手机收到的重要消息在顶部亮一下，30 秒自己收走。
-    // 睡着了就别亮了——黑屏是让人休息的，不是让人看消息的。
-    val mirrorLine = state.mirrorText
-    if (mirrorLine != null && !state.hubSleeping && !editing) {
-        MirrorBanner(
-            text = mirrorLine,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 10.dp)
-                .zIndex(16f),
-        )
-    }
-
     // 访客模式（F26）：开着的时候她自己知道收着点，屏上留个角标提醒主人
     if (state.snapshot?.guest != null && !state.hubSleeping && !editing) {
         GuestBadge(
@@ -151,35 +138,6 @@ private fun CompanionCaption(
         style = TextStyle(shadow = StatShadow),
         modifier = modifier,
     )
-}
-
-/** 通知镜像（F35）：顶部一条窄横幅，亮一下就走。 */
-@Composable
-private fun MirrorBanner(
-    text: String,
-    modifier: Modifier = Modifier,
-) {
-    val type = LocalTypeLook.current
-    Surface(
-        modifier = modifier,
-        color = Color.Black.copy(alpha = 0.55f),
-        shape = MaterialTheme.shapes.small,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text,
-                color = Color.White.copy(alpha = 0.88f),
-                fontFamily = type.font.toFamily(),
-                fontSize = type.metaSize.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = TextStyle(shadow = StatShadow),
-            )
-        }
-    }
 }
 
 /** 访客模式（F26）：右上角一个小角标，记录都收着呢——主人的底气，不是访客的提示。 */

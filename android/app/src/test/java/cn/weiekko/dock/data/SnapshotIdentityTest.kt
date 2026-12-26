@@ -12,15 +12,6 @@ class SnapshotIdentityTest {
         memory = PcMemory(percent = 40.0, usedGb = 6.4, totalGb = 16.0),
     )
 
-    private fun media(second: String, playing: Boolean = true) = MediaInfo(
-        online = true,
-        playing = playing,
-        title = "夜航星",
-        artist = "不才",
-        app = "网易云音乐",
-        updatedAt = "2026-10-30T09:00:$second" + "Z",
-    )
-
     @Test
     fun pcStatusIgnoresSampleTime() {
         // 主屏每 2～3 秒拿到一份新样本：时间戳会前进，但数字没变。
@@ -36,21 +27,14 @@ class SnapshotIdentityTest {
     }
 
     @Test
-    fun mediaInfoIgnoresSampleTime() {
-        assertEquals(media("00"), media("30"))
-        assertNotEquals(media("00", playing = true), media("00", playing = false))
-    }
-
-    @Test
     fun snapshotWithOnlyNewSampleTimeIsEqual() {
         val first = Snapshot(
             protocol = 1,
             hub = HubStatus(name = "study", mijia = "ok"),
             pc = pc("00"),
-            media = media("00"),
             devices = listOf(HubDevice(id = "lamp", name = "台灯", type = "light", online = true)),
         )
-        val second = first.copy(pc = pc("01"), media = media("01"))
+        val second = first.copy(pc = pc("01"))
         // StateFlow 用相等性去重：相等 → 不发新状态 → 不重组
         assertEquals(first, second)
         assertNotEquals(first, second.copy(pc = pc("01", percent = 80.0)))

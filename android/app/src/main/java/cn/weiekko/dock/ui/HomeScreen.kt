@@ -34,7 +34,6 @@ import cn.weiekko.dock.background.BackgroundLibrary
 import cn.weiekko.dock.data.DemoSnapshot
 import cn.weiekko.dock.data.DeviceType
 import cn.weiekko.dock.data.HubDevice
-import cn.weiekko.dock.data.MediaInfo
 import cn.weiekko.dock.data.ModuleCatalog
 import cn.weiekko.dock.data.ModuleType
 import cn.weiekko.dock.data.WinApp
@@ -50,12 +49,10 @@ import kotlin.math.roundToInt
 @Composable
 fun HomeScreen(
     state: DockUiState,
-    media: StateFlow<MediaInfo>,
     voice: StateFlow<VoiceState>,
     onOpenSettings: () -> Unit,
     onPower: (HubDevice, Boolean) -> Unit,
     onWinClick: (WinApp) -> Unit,
-    onMedia: (String) -> Unit,
     onSelectModule: (String?) -> Unit = {},
     onMoveModule: (String, Float, Float, Float, Float, Float, Float) -> Unit = { _, _, _, _, _, _, _ -> },
     onResizeModule: (String, Float, Float, Float, Float, Float, Float) -> Unit = { _, _, _, _, _, _, _ -> },
@@ -264,13 +261,6 @@ fun HomeScreen(
                                     }
                                 }
 
-                                ModuleType.Media -> LiveMediaTile(
-                                    media = media,
-                                    interactive = !editing,
-                                    onAction = onMedia,
-                                    onLongPress = { onSelectModule(slot.id) },
-                                )
-
                                 ModuleType.Weather -> {
                                     val weather = state.weather
                                     if (weather != null) {
@@ -373,12 +363,10 @@ private fun HomePreview() {
                 snapshot = DemoSnapshot.create(),
                 weather = DemoSnapshot.weather,
             ),
-            media = remember { MutableStateFlow(DemoSnapshot.media) },
             voice = remember { MutableStateFlow(VoiceState()) },
             onOpenSettings = {},
             onPower = { _, _ -> },
             onWinClick = {},
-            onMedia = {},
         )
     }
 }

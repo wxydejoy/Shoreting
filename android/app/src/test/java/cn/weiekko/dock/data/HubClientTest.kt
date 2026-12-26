@@ -125,8 +125,6 @@ class HubClientTest {
         assertEquals(53.0, snapshot.temperature!!.humidity!!, 0.01)
         assertEquals(24.1, snapshot.pc!!.cpu!!.percent, 0.01)
         assertEquals(144.0, snapshot.pc!!.fps!!, 0.01)
-        assertEquals("Night Drive", snapshot.media!!.title)
-        assertTrue(snapshot.media!!.playing)
         assertTrue(snapshot.companion!!.ready)
         assertEquals(3, snapshot.devices.size)
         assertEquals(60, snapshot.devices[0].brightness)
@@ -241,21 +239,6 @@ class HubClientTest {
         assertEquals("POST", request.method)
         assertTrue(request.path!!.endsWith("/v1/devices/lamp/command"))
         assertTrue(request.body.readUtf8().contains("\"brightness\":80"))
-    }
-
-    @Test
-    fun mediaCommandSendsToggle() {
-        server.enqueue(
-            MockResponse().setBody(
-                """{"online":true,"playing":false,"updated_at":"2026-08-15T15:30:01Z"}""",
-            ),
-        )
-        val media = client.mediaCommand(connection, "toggle")
-        assertEquals(false, media.playing)
-        val request = server.takeRequest()
-        assertEquals("POST", request.method)
-        assertTrue(request.path!!.endsWith("/v1/devices/media/command"))
-        assertTrue(request.body.readUtf8().contains("\"media\":\"toggle\""))
     }
 
     @Test

@@ -129,17 +129,6 @@ class HubClient(
         return decode(body)
     }
 
-    fun mediaCommand(connection: HubConnection, action: String): MediaInfo {
-        val payload = buildJsonObject {
-            put("media", JsonPrimitive(action))
-        }
-        val request = authorized(connection, "/v1/devices/media/command")
-            .post(json.encodeToString(JsonObject.serializer(), payload).toRequestBody(JSON))
-            .build()
-        val body = execute(request, readTimeoutMs = COMMAND_TIMEOUT_MS)
-        return decode(body)
-    }
-
     fun companionChat(
         connection: HubConnection,
         text: String,
@@ -159,14 +148,48 @@ class HubClient(
         val request = authorized(connection, "/v1/companion/chat")
             .post(json.encodeToString(JsonObject.serializer(), payload).toRequestBody(JSON))
             .build()
-        val call = clientFor(COMPANION_TIMEOUT_MS).newCall(request)
+        return decode(chatText(request))
+    }
+
+    /**
+     * 对话的 POST 原来没有重试保护（`retrying` 只对 GET 重发）：连接池里那条
+     * keep-alive 早已被服务端按超时关掉，复用时写请求立刻抛 IOException，
+     * 手机侧表现为 4–5ms 就「连不上 Hub」——正是「接不住」的那种哑火。
+     * 这种失败请求根本没送达，重发一次不会多跑一轮 LLM；已经收到响应、
+     * 超时、或被单飞掐掉的一律不重试。
+     */
+    private fun chatText(request: Request): String {
+        var call = clientFor(COMPANION_TIMEOUT_MS).newCall(request)
         // 单飞：新一轮先把上一轮没回来的那条掐掉，别让两份 LLM 流同时回来抢字幕
         activeChat.getAndSet(call)?.cancel()
+        var retried = false
         try {
-            return decode(readText(call))
+            while (true) {
+                try {
+                    return readText(call)
+                } catch (e: HubNetworkException) {
+                    if (retried || call.isCanceled() || !notDelivered(e)) throw e
+                    retried = true
+                    call = clientFor(COMPANION_TIMEOUT_MS).newCall(request)
+                    activeChat.getAndSet(call)?.cancel()
+                }
+            }
         } finally {
             activeChat.compareAndSet(call, null)
         }
+    }
+
+    /** 能确定请求没送到服务端：连接被对端关掉、请求体还没写完的几种典型形态。 */
+    private fun notDelivered(e: HubNetworkException): Boolean {
+        val cause = e.cause ?: return false
+        if (cause is java.io.EOFException) return true
+        val text = (cause.message ?: "").lowercase()
+        return text.contains("unexpected end of stream") ||
+            text.contains("connection reset") ||
+            text.contains("broken pipe") ||
+            text.contains("connection shutdown") ||
+            text.contains("stream reset") ||
+            text.contains("connection closed")
     }
 
     /**
@@ -202,33 +225,6 @@ class HubClient(
         return decode(body)
     }
 
-    /** 在场上报（F25）：state 只有 home / away，语义见 lan-protocol §6.12。 */
-    fun reportPresence(connection: HubConnection, state: String) {
-        val payload = buildJsonObject {
-            put("state", JsonPrimitive(state))
-        }
-        val request = authorized(connection, "/v1/presence")
-            .post(json.encodeToString(JsonObject.serializer(), payload).toRequestBody(JSON))
-            .build()
-        execute(request, readTimeoutMs = COMMAND_TIMEOUT_MS)
-    }
-
-    /**
-     * 通知镜像（F35）：把一条白名单通知送到 Hub，书桌屏幕亮一下。
-     * 失败会抛给调用方——监听器那边 runCatching 兜住就行，消息不值得连累服务。
-     */
-    fun mirror(connection: HubConnection, app: String, title: String, text: String) {
-        val payload = buildJsonObject {
-            put("app", JsonPrimitive(app.trim().take(80)))
-            put("title", JsonPrimitive(title.trim().take(60)))
-            put("text", JsonPrimitive(text.trim().take(200)))
-        }
-        val request = authorized(connection, "/v1/mirror")
-            .post(json.encodeToString(JsonObject.serializer(), payload).toRequestBody(JSON))
-            .build()
-        execute(request, readTimeoutMs = COMMAND_TIMEOUT_MS)
-    }
-
     /** 她记得的事（F28）：列表给设置页「她记得的事」分区。 */
     fun companionMemory(connection: HubConnection): MemoryList {
         val request = authorized(connection, "/v1/companion/memory").get().build()
@@ -243,21 +239,6 @@ class HubClient(
             .delete()
             .build()
         execute(request, readTimeoutMs = COMMAND_TIMEOUT_MS)
-    }
-
-    /**
-     * 在桌上报（F24）：away_sec 是这次离座了多少秒（present=false 时省略），
-     * 语义见 lan-protocol §6.13。失败静默——下次边沿再报。
-     */
-    fun reportDesk(connection: HubConnection, present: Boolean, awaySec: Int? = null) {
-        val payload = buildJsonObject {
-            put("present", JsonPrimitive(present))
-            if (awaySec != null) put("away_sec", JsonPrimitive(awaySec))
-        }
-        val request = authorized(connection, "/v1/at-desk")
-            .post(json.encodeToString(JsonObject.serializer(), payload).toRequestBody(JSON))
-            .build()
-        execute(request, readTimeoutMs = COMMAND_TIMEOUT_MS, expectAuthError = false)
     }
 
     /** 一张照片的原图。id 只认 basename，服务端对穿越一律 404。 */
