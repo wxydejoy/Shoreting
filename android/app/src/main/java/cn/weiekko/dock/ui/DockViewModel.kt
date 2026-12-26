@@ -130,6 +130,11 @@ data class DockUiState(
     val wakeWordEnabled: Boolean = true,
     // 免唤醒对话窗是冷状态（开关各一次），留在 UiState；热的听写走 voice 流
     val conversationOpen: Boolean = false,
+    /** 对话窗真正开始/结束的时刻（elapsedRealtime）；UI 只在区间内亮「在听 / 等你确认」状态胶囊。 */
+    val conversationFrom: Long = 0L,
+    val conversationUntil: Long = 0L,
+    /** 这一轮在等什么：confirm=等确认，clarify=等回答，null=普通接话（见 CompanionListen.kind）。 */
+    val conversationWait: String? = null,
     val layout: DockLayout = DockLayout(),
     val editing: Boolean = false,
     val selectedModule: String? = null,
@@ -1178,7 +1183,13 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     noteSubtitle(turn, reply.text.length)
                     holdSubtitle()
-                    openConversation(reply.text, reply.listenWaitMs, reply.listenOpenMs)
+                    val listen = reply.listen
+                    openConversation(
+                        reply.text,
+                        listen?.waitMs ?: reply.listenWaitMs,
+                        listen?.openMs ?: reply.listenOpenMs,
+                        listen?.kind,
+                    )
                 },
                 onFailure = { error ->
                     if (error is CancellationException) throw error
@@ -1200,7 +1211,12 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
      * （wait=她还要说多久，open=说完后开窗多久）；老 hub 没这字段才退回
      * 本地启发式（问句 15s/陈述 8s、字数估时）。
      */
-    private fun openConversation(reply: String, waitMsOverride: Long? = null, openMsOverride: Long? = null) {
+    private fun openConversation(
+        reply: String,
+        waitMsOverride: Long? = null,
+        openMsOverride: Long? = null,
+        waitKind: String? = null,
+    ) {
         if (!_ui.value.wakeWordEnabled) return
         val now = HelmLatency.now()
         val waitMs = if (waitMsOverride != null && openMsOverride != null && openMsOverride > 0) {
@@ -1209,15 +1225,31 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             conversationWindow.onReply(reply, now)
         }
+        val from = conversationWindow.listeningFrom()
         val until = conversationWindow.listeningUntil()
         ConversationBus.suppressUntil(now + waitMs)
         ConversationBus.openUntil(until)
-        _ui.update { it.copy(conversationOpen = true) }
+        _ui.update {
+            it.copy(
+                conversationOpen = true,
+                conversationFrom = from,
+                conversationUntil = until,
+                conversationWait = waitKind,
+            )
+        }
         conversationJob?.cancel()
         conversationJob = viewModelScope.launch {
             delay((until - HelmLatency.now()).coerceAtLeast(0L))
             if (!conversationWindow.listening(HelmLatency.now())) {
-                _ui.update { it.copy(conversationOpen = false) }
+                _ui.update {
+                    if (it.conversationUntil != until) it
+                    else it.copy(
+                        conversationOpen = false,
+                        conversationFrom = 0L,
+                        conversationUntil = 0L,
+                        conversationWait = null,
+                    )
+                }
             }
         }
     }
@@ -1227,7 +1259,14 @@ class DockViewModel(application: Application) : AndroidViewModel(application) {
         ConversationBus.close()
         conversationJob?.cancel()
         conversationJob = null
-        _ui.update { it.copy(conversationOpen = false) }
+        _ui.update {
+            it.copy(
+                conversationOpen = false,
+                conversationFrom = 0L,
+                conversationUntil = 0L,
+                conversationWait = null,
+            )
+        }
     }
 
     private fun interruptCompanion() {

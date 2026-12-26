@@ -852,6 +852,10 @@ class WakeWordService : Service() {
         if (!capturing) {
             HelmLatency.log(currentTurn, "asr_skip", "reason=unavailable")
             emitTranscript("", settled = true)
+        } else {
+            // 窗口内接话 / 插话没有提示音：先发一条空半句把主屏的「在听」胶囊亮起来，
+            // 别等 ASR 出第一个字才有反馈——否则用户不知道这句话被接住了。
+            emitTranscript("", settled = false)
         }
     }
 

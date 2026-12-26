@@ -347,11 +347,24 @@ data class CompanionChatRequest(
     val turnId: String? = null,
 )
 
+/** 大脑随回复下发的免唤醒开麦策略。 */
+@Serializable
+data class CompanionListen(
+    /** 她还要说多久（毫秒），窗口从这之后才开。 */
+    val waitMs: Long? = null,
+    /** 说完后开窗多久。 */
+    val openMs: Long? = null,
+    /** 下一句在等什么：confirm=等确认（危险动作两步走），clarify=等回答（设备没听清），缺省=普通接话。 */
+    val kind: String? = null,
+)
+
 @Serializable
 data class CompanionChatResponse(
     val text: String,
     val audioId: String? = null,
-    /** 大脑裁决的免唤醒开麦策略：wait=她还要说多久，open=说完后开窗多久。缺省=旧 hub，手机走自己的启发式。 */
+    /** 大脑裁决的免唤醒开麦策略：新版是嵌套对象 listen。 */
+    val listen: CompanionListen? = null,
+    /** 旧版扁平字段，留着兼容；优先读 [listen]。 */
     val listenWaitMs: Long? = null,
     val listenOpenMs: Long? = null,
 )
