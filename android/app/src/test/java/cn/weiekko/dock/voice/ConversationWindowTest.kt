@@ -93,6 +93,16 @@ class ConversationWindowTest {
     }
 
     @Test
+    fun listeningFromMarksWhenSheFinishes() {
+        // UI 只在窗口起点之后才亮「在听」，别在她还在说时就显示
+        val wait = window.onReplyFor(waitMs = 3_000L, openMs = 20_000L, nowMs = 1_000)
+        assertEquals(1_000L + wait, window.listeningFrom())
+        assertEquals(1_000L + wait + 20_000L, window.listeningUntil())
+        window.close()
+        assertEquals(0L, window.listeningFrom())
+    }
+
+    @Test
     fun hubPolicyShortStatementWindow() {
         window.onReplyFor(waitMs = 2_000L, openMs = 8_000L, nowMs = 0)
         assertTrue(window.listening(2_000L))

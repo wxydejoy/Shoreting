@@ -1,5 +1,6 @@
 package cn.weiekko.dock.ui
 
+import android.os.SystemClock
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -15,12 +16,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.weiekko.dock.data.TimerStatus
+import cn.weiekko.dock.voice.ConversationBus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
@@ -71,20 +75,42 @@ internal fun BoxScope.ScreenOverlays(
 
     val captionText = when {
         state.hubSleeping || voiceListening -> null
-        state.companionBusy -> "……"
+        state.companionBusy -> "在想…"
         !state.companionError.isNullOrBlank() -> state.companionError
         !state.companionReply.isNullOrBlank() -> state.companionReply
         else -> null
     }
-    if (captionText != null) {
-        CompanionCaption(
-            text = captionText,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth(0.42f)
-                .padding(start = 20.dp, bottom = 18.dp)
-                .zIndex(17f),
-        )
+    // 免唤醒窗状态只在「她话说完了、窗口真开着、当前没在听写」时亮：
+    // 在等什么（接话 / 回答 / 确认）由 hub 的 listen.kind 决定。
+    val followUp = state.conversationOpen &&
+        !state.hubSleeping &&
+        !voiceListening &&
+        !state.companionBusy &&
+        state.companionError.isNullOrBlank()
+
+    // 语音这一路全堆在左下角：字幕在上，状态/听写胶囊贴底，位置不跳。
+    Column(
+        modifier = Modifier
+            .align(Alignment.BottomStart)
+            .padding(start = 20.dp, bottom = 16.dp, end = 80.dp)
+            .zIndex(30f),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (captionText != null) {
+            CompanionCaption(
+                text = captionText,
+                modifier = Modifier.fillMaxWidth(0.46f),
+            )
+        }
+        if (voiceListening) {
+            LiveWakeListeningChip(voice = voice)
+        } else if (followUp) {
+            FollowUpStatusChip(
+                fromMs = state.conversationFrom,
+                untilMs = state.conversationUntil,
+                waitKind = state.conversationWait,
+            )
+        }
     }
 
     // 访客模式（F26）：开着的时候她自己知道收着点，屏上留个角标提醒主人
@@ -104,16 +130,6 @@ internal fun BoxScope.ScreenOverlays(
                 .background(Color.Black)
                 .zIndex(20f)
                 .pointerInput(Unit) {},
-        )
-    }
-
-    if (voiceListening) {
-        LiveWakeListeningChip(
-            voice = voice,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 20.dp, bottom = 16.dp, end = 80.dp)
-                .zIndex(30f),
         )
     }
 }
@@ -219,6 +235,94 @@ private fun WakeListeningChip(
                 overflow = TextOverflow.Ellipsis,
                 style = TextStyle(shadow = StatShadow),
             )
+        }
+    }
+}
+
+/**
+ * 免唤醒窗的「轮到你了」状态胶囊：她说完一句后窗口开着时贴在左下角，
+ * 写清楚现在在等什么（接话 / 回答 / 确认），底部细条走完就关窗。
+ * 只有这颗胶囊按 200ms 自刷新，主屏其他部分不跟着重组。
+ */
+@Composable
+private fun FollowUpStatusChip(
+    fromMs: Long,
+    untilMs: Long,
+    waitKind: String?,
+    modifier: Modifier = Modifier,
+) {
+    val now by produceState(SystemClock.elapsedRealtime(), fromMs, untilMs) {
+        while (true) {
+            value = SystemClock.elapsedRealtime()
+            delay(200)
+        }
+    }
+    val span = untilMs - fromMs
+    if (span <= 0L || now < fromMs || now >= untilMs) return
+    // 她的 TTS 比她字数估的久时，抑制窗还压着（服务端 bypass 同样拦住），
+    // 这时窗口还不算开，别亮「在听」骗人。
+    if (ConversationBus.speaking(now)) return
+    val fraction = ((untilMs - now).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+    val colors = MaterialTheme.colorScheme
+    val type = LocalTypeLook.current
+    val family = type.font.toFamily()
+    val size = type.chipSize
+    val waiting = waitKind == "confirm" || waitKind == "clarify"
+    val label = when (waitKind) {
+        "confirm" -> "在等你确认 · 说「确认」"
+        "clarify" -> "在等你回答"
+        else -> "在听 · 直接说"
+    }
+    val infinite = rememberInfiniteTransition(label = "followup")
+    val pulse = infinite.animateFloat(
+        initialValue = 0.50f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "followupPulse",
+    )
+    TilePanel(
+        modifier = modifier.widthIn(max = 320.dp),
+        highlighted = true,
+    ) {
+        Column {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    if (waiting) Icons.Outlined.HelpOutline else Icons.Outlined.Mic,
+                    contentDescription = null,
+                    tint = colors.primary.copy(alpha = 0.55f + pulse.value * 0.45f),
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    label,
+                    color = Color.White,
+                    fontFamily = family,
+                    fontSize = size.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(shadow = StatShadow),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(Color.White.copy(alpha = 0.10f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .height(2.dp)
+                        .background(colors.primary.copy(alpha = 0.85f)),
+                )
+            }
         }
     }
 }

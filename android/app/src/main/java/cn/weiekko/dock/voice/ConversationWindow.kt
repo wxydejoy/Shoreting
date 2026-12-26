@@ -64,8 +64,11 @@ internal class ConversationWindow(
 
     fun listening(nowMs: Long): Boolean = nowMs >= startAt && nowMs < until
 
-    /** 窗口到点时刻，给 ConversationBus 与 UI 呼吸光用。 */
+    /** 窗口到点时刻，给 ConversationBus 与 UI「在听」状态胶囊用。 */
     fun listeningUntil(): Long = until
+
+    /** 窗口起点（她说完那刻）：UI 只在起点之后才显示「在听 / 等你确认」。 */
+    fun listeningFrom(): Long = startAt
 
     companion object {
         const val QUESTION_MS = 15_000L
