@@ -90,7 +90,8 @@ def wav_to_mp3(data: bytes) -> bytes:
 def stretch_audio(audio: np.ndarray, speed: float) -> np.ndarray:
     """语速。克隆模型的 speed 参数无效，所以在播放前用叠窗把声音拉长或压短，音高不动。"""
     wave = np.asarray(audio, dtype=np.float32).reshape(-1)
-    if wave.size < 16 or abs(speed - 1.0) < 0.03:
+    if wave.size < 16 or abs(speed - 1.0) < 0.06:
+        # 6% 以内的语速差听不出来，但 OLA 会带来颗粒感/金属音，不吃这份亏。
         return wave
     speed = clamp_speed(speed)
     win = 960
@@ -111,6 +112,48 @@ def stretch_audio(audio: np.ndarray, speed: float) -> np.ndarray:
     if pos_out <= 0:
         return wave
     return mixed[:pos_out] / np.maximum(weight[:pos_out], 1e-6)
+
+
+def wav_payload(audio: np.ndarray, sample_rate: int) -> bytes:
+    """采样数组 → wav 字节。"""
+    buf = io.BytesIO()
+    audio_write(buf, np.asarray(audio, dtype=np.float32).reshape(-1), sample_rate, format="wav")
+    return buf.getvalue()
+
+
+def sane_limit(spoken: str, rate: float = 1.0) -> float:
+    """一段话的合理音频时长上限。
+
+    实测中文正常语速 0.24–0.28 秒/字。留 1.8 倍余量，短句再给 3 秒地板：
+    「嗯」这类两个字可能带两三秒停顿，纯按比例会把正常停顿误判成失控。
+    """
+    expected = len(spoken.strip()) * 0.25 / max(0.5, rate)
+    return max(3.0, expected * 1.8)
+
+
+def split_for_retry(text: str) -> list[str]:
+    """把一段话从中间切成两半（优先在标点处断），供重复循环时重试。
+
+    循环几乎都是被某个 token 语境带进去的；换个断句点重新起头就能出来，
+    比单纯调参数更稳。
+    """
+    spoken = text.strip()
+    if len(spoken) < 8:
+        return [spoken]
+    mid = len(spoken) // 2
+    cut = -1
+    for offset in range(0, len(spoken)):
+        for pos in (mid + offset, mid - offset):
+            if 2 <= pos < len(spoken) - 1 and spoken[pos] in "，、。；：！？, ":
+                cut = pos + 1
+                break
+        if cut > 0:
+            break
+    if cut <= 0:
+        cut = mid
+    head, tail = spoken[:cut].strip(), spoken[cut:].strip()
+    pieces = [p for p in (head, tail) if p]
+    return pieces or [spoken]
 
 
 def read_output_volume() -> int | None:
@@ -172,6 +215,45 @@ class _LocalSpeaker(AudioPlayer):
     """尽快开口。同轮逐句接到缓冲里；只有 /v1/stop 才打断。"""
 
     min_buffer_seconds = 0.25
+    gap_events = 0
+    gap_frames = 0
+    _gap_logged_at = 0.0
+    preroll_seconds = 0.25
+    ramp_ms = 8.0
+
+    # 首尾各 8ms 斜坡，去掉波形被硬切的爆音
+    def _ramp(self, arr, fade_in: bool):
+        n = min(arr.size, max(1, int(self.sample_rate * self.ramp_ms / 1000.0)))
+        if n < 2:
+            return arr
+        ramp = np.linspace(0.0, 1.0, n, dtype=np.float32)
+        out = arr.copy()
+        if fade_in:
+            out[:n] *= ramp
+        else:
+            out[-n:] *= ramp[::-1]
+        return out
+
+    def queue_audio(self, samples):
+        arr = np.asarray(samples, dtype=np.float32).reshape(-1)
+        if arr.size and not self.playing:
+            arr = self._ramp(arr, fade_in=True)
+        super().queue_audio(arr)
+
+    # 整段合成结束时给尾巴 8ms 淡出，避免波形被硬切成 0 的爆音
+    def fade_out_tail(self) -> None:
+        n = max(2, int(self.sample_rate * self.ramp_ms / 1000.0))
+        with self.buffer_lock:
+            remaining = n
+            for idx in range(len(self.audio_buffer) - 1, -1, -1):
+                buf = self.audio_buffer[idx]
+                take = min(remaining, len(buf))
+                if take < 2:
+                    break
+                buf[-take:] *= np.linspace(1.0, 0.0, take, dtype=np.float32)
+                remaining -= take
+                if len(buf) > take:
+                    break
 
     def callback(self, outdata, frames, time_info, status):
         # 覆盖 AudioPlayer.callback：缓冲瞬间跟不上时输出静音等合成，
@@ -179,6 +261,7 @@ class _LocalSpeaker(AudioPlayer):
         # 重启流有空洞（崩豆子），且僵尸流越攒越多。
         outdata.fill(0)
         filled = 0
+        starving = self.playing and not self.audio_buffer
         with self.buffer_lock:
             while filled < frames and self.audio_buffer:
                 buf = self.audio_buffer[0]
@@ -189,6 +272,17 @@ class _LocalSpeaker(AudioPlayer):
                     self.audio_buffer.popleft()
                 else:
                     self.audio_buffer[0] = buf[to_copy:]
+        if starving and self.playing:
+            self.gap_events += 1
+            self.gap_frames += frames - filled
+            now = time.perf_counter()
+            if now - self._gap_logged_at > 0.4:
+                self._gap_logged_at = now
+                print(
+                    f"[t={time.time():.1f}] tts gap events={self.gap_events}"
+                    f" frames={self.gap_frames} emitted={filled}/{frames}",
+                    flush=True,
+                )
         if not self.audio_buffer and filled < frames:
             self.drain_event.set()
             self.playing = False
@@ -196,9 +290,18 @@ class _LocalSpeaker(AudioPlayer):
     def start_stream(self):
         import sounddevice as sd
 
-        # 上一条流可能还开着（CallbackStop 只停不关、每句一个请求）：
-        # 不关就漏，攒几十条后 CoreAudio 句柄耗尽，新流 -9986 打不开（502 根源）。
+        # 流还活着就复用，不要关掉重开。
+        # 同轮"边写边念"会送很多次 /v1/speak，每段都关开一次流 → 每段边界一个断口，
+        # 连起来就是「多念几句开始滋啦」。共用一条流，段与段之间只切缓冲。
         if self.stream is not None:
+            try:
+                if self.stream.active:
+                    self.playing = True
+                    self.drain_event.clear()
+                    return
+            except Exception:  # noqa: BLE001 - 句柄已失效就走下面重开
+                pass
+            # 已经停掉的流必须显式关掉再开：漏关会攒句柄，攒够 CoreAudio 报 -9986
             self.stop_stream()
 
         device = pick_output_device(sd)
@@ -208,7 +311,11 @@ class _LocalSpeaker(AudioPlayer):
                 name = str(sd.query_devices(device).get("name") or "")
             except Exception:
                 name = str(device)
-        print(f"tts play device={device} {name}", flush=True)
+        print(
+            f"[t={time.time():.1f}] tts play device={device} {name}"
+            f" sr={self.sample_rate} bs={self.buffer_size}",
+            flush=True,
+        )
         # 偶发 reopen 失败（前一条流刚关设备还没释放）：小退避重试三次
         last_error: Exception | None = None
         for attempt in range(3):
@@ -227,6 +334,14 @@ class _LocalSpeaker(AudioPlayer):
                 time.sleep(0.3 * (attempt + 1))
         else:
             raise RuntimeError(f"打开输出流失败: {last_error}")
+        # 内置喇叭闲置几小时后，第一条流的前一两百毫秒容易被吞或发糊。
+        # 先垫一小段静音把设备叫醒；只在重开流时付这笔延迟。
+        if self.preroll_seconds > 0:
+            preroll = np.zeros(
+                max(1, int(self.sample_rate * self.preroll_seconds)), dtype=np.float32
+            )
+            with self.buffer_lock:
+                self.audio_buffer.appendleft(preroll)
         self.playing = True
         self.drain_event.clear()
 
@@ -343,24 +458,21 @@ class Engine:
         with self._gate:
             return self._gen
 
-    def speak(
+    def _synth(
         self,
-        text: str,
+        spoken: str,
         voice: str | None,
-        language: str | None,
-        expected_gen: int | None = None,
-        allow_play: bool | None = None,
-        speed: float | None = None,
-        gain: float | None = None,
-    ) -> tuple[bytes, int]:
-        if self.model is None:
-            raise RuntimeError(self.error or "模型还没就绪")
-        spoken = text.strip()
-        if not spoken:
-            raise ValueError("text 不能为空")
-        lang = (language or DEFAULT_LANG).strip() or DEFAULT_LANG
-        rate = self.speed if speed is None else clamp_speed(speed, self.speed)
-        playing = bool(self.play) if allow_play is None else bool(self.play and allow_play)
+        lang: str,
+        rate: float,
+        gain: float | None,
+        expected_gen: int | None,
+        play_to_speaker: bool,
+        strict: bool = False,
+    ) -> tuple[np.ndarray, int, int, bool]:
+        """合成一整段，返回 (音频, 采样率, 首字毫秒, 是否被长度守卫截断)。
+
+        play_to_speaker=False 时只出音频不进喇叭，供"先体检再出声"用。
+        """
         # 流式不再只给本机播放：openai 返回字节的路径同样受益（实测整段非流式慢 2-3 倍）。
         use_stream = True
         kwargs: dict = {
@@ -371,6 +483,20 @@ class Engine:
         }
         if use_stream:
             kwargs["streaming_interval"] = STREAM_INTERVAL
+        if strict:
+            # 重复循环的重试：压低随机性、加重重复惩罚。
+            # generate() 的 repetition_penalty 会按已生成 token 反向缩放 logits，
+            # 1.05 → 1.2 足以把已经滑进循环的段拉出来（实测有效）。
+            kwargs["temperature"] = 0.6
+            kwargs["repetition_penalty"] = 1.2
+        # 长度预算（失控保护）。Qwen3-TTS 12Hz 大约每秒 12.5 个 token，
+        # generate() 默认 max_tokens=4096 相当于 327 秒音频：模型一旦卡进
+        # 重复循环就会一路吐满，实测 27 个字吐出过 328 秒 / 15MB 的音频，
+        # 耗时 142 秒，客户端等不及就打断，听感是"卡卡的"。
+        # 按字数额度给上限，正常语速约 0.25 秒/字，留足 3 倍余量。
+        kwargs["max_tokens"] = max(256, min(4096, int(len(spoken) * 12) + 64))
+        # 双保险：累计音频时长超过上限就收手，别让队列继续吞废话。
+        max_audio_sec = max(12.0, len(spoken) * 0.9)
         if self.clone():
             # ICL 要求 voice=None。Hub 仍可能发 Serena，这里丢掉。
             kwargs["ref_audio"] = self.ref_audio
@@ -378,9 +504,11 @@ class Engine:
         else:
             kwargs["voice"] = (voice or self.voice).strip() or self.voice
         chunks: list[np.ndarray] = []
+        total_samples = 0
         sample_rate = 24000
         t0 = time.monotonic()
         first_ms = 0
+        truncated = False
         with self.lock:
             with self._play_lock:
                 with self._gate:
@@ -396,20 +524,139 @@ class Engine:
                 if not chunks:
                     first_ms = max(0, int((time.monotonic() - t0) * 1000))
                 chunks.append(audio)
+                total_samples += int(audio.shape[0])
                 with self._play_lock:
                     with self._gate:
                         if self._gen != my:
                             if self.speaker is not None:
                                 self.speaker.flush()
                             raise InterruptedError("stopped")
-                    if playing and self.speaker is not None:
+                    if play_to_speaker and self.speaker is not None:
                         self.speaker.queue_audio(audio)
+                if sample_rate > 0 and total_samples / sample_rate > max_audio_sec:
+                    print(
+                        f"tts guard 截断：已生成 {total_samples / sample_rate:.1f}s "
+                        f"> 预算 {max_audio_sec:.1f}s（chars={len(spoken)}），"
+                        f"疑似重复循环",
+                        flush=True,
+                    )
+                    truncated = True
+                    break
+        if play_to_speaker and self.speaker is not None:
+            self.speaker.fade_out_tail()
         if not chunks:
             raise RuntimeError("模型没有发出声音")
         wav = np.concatenate(chunks, axis=0) if len(chunks) > 1 else chunks[0]
-        buf = io.BytesIO()
-        audio_write(buf, wav, sample_rate, format="wav")
-        return buf.getvalue(), first_ms
+        return wav, sample_rate, first_ms, truncated
+
+    def _play_array(self, audio: np.ndarray, expected_gen: int | None) -> None:
+        """把一段已经合成好的音频整体送进喇叭。"""
+        if self.speaker is None:
+            return
+        with self._play_lock:
+            with self._gate:
+                if expected_gen is not None and self._gen != expected_gen:
+                    raise InterruptedError("stopped")
+            self.speaker.queue_audio(audio)
+
+    def _speak_verified(
+        self,
+        spoken: str,
+        voice: str | None,
+        lang: str,
+        rate: float,
+        gain: float | None,
+        expected_gen: int | None,
+    ) -> tuple[bytes, int]:
+        """先合成、体检、合格才出声（quality_gate）。
+
+        流式是边生成边播的：模型一旦卡进重复循环，等长度守卫发现不对时，
+        那二三十秒的重复音早就进了喇叭。新闻这类不赶时间的播报宁可多等两秒，
+        也要保证进喇叭的是一整段干净的话。
+
+        重试阶梯：原参数 → 压随机性/加重复惩罚 → 从中间断句重来。
+        """
+        limit = sane_limit(spoken, rate)
+        plan: list[tuple[list[str], bool]] = [
+            ([spoken], False),
+            ([spoken], True),
+            (split_for_retry(spoken), True),
+        ]
+        best: tuple[np.ndarray, int, int] | None = None
+        best_sec = float("inf")
+        for attempt, (pieces, strict) in enumerate(plan, 1):
+            parts: list[np.ndarray] = []
+            sample_rate = 24000
+            first_ms = 0
+            truncated = False
+            for piece in pieces:
+                arr, sample_rate, piece_ms, piece_trunc = self._synth(
+                    piece, voice, lang, rate, gain, expected_gen, False, strict=strict
+                )
+                if not parts:
+                    first_ms = piece_ms
+                parts.append(arr)
+                truncated = truncated or piece_trunc
+            audio = np.concatenate(parts, axis=0) if len(parts) > 1 else parts[0]
+            sec = audio.shape[0] / sample_rate if sample_rate else 0.0
+            if sec < best_sec:
+                best = (audio, sample_rate, first_ms)
+                best_sec = sec
+            if not truncated and sec <= limit:
+                if attempt > 1:
+                    print(
+                        f"tts verify 第 {attempt} 次才合格：{sec:.1f}s / 上限 {limit:.1f}s"
+                        f"（chars={len(spoken)}），已换参数重生成",
+                        flush=True,
+                    )
+                best = (audio, sample_rate, first_ms)
+                break
+            print(
+                f"tts verify 不合格（第 {attempt} 次）：{sec:.1f}s > 上限 {limit:.1f}s"
+                f"（chars={len(spoken)}，截断={int(truncated)}），重生成",
+                flush=True,
+            )
+        if best is None:
+            raise RuntimeError("模型没有发出声音")
+        audio, sample_rate, first_ms = best
+        if best_sec > limit:
+            # 三次都没生成干净：宁可少念后半截，也不把二三十秒重复音灌进喇叭。
+            keep = int(limit * sample_rate)
+            if 0 < keep < audio.shape[0]:
+                print(
+                    f"tts verify 放弃后半截：{best_sec:.1f}s → {limit:.1f}s"
+                    f"（chars={len(spoken)}，三次重试均不合格）",
+                    flush=True,
+                )
+                audio = audio[:keep]
+        self._play_array(audio, expected_gen)
+        return wav_payload(audio, sample_rate), first_ms
+
+    def speak(
+        self,
+        text: str,
+        voice: str | None,
+        language: str | None,
+        expected_gen: int | None = None,
+        allow_play: bool | None = None,
+        speed: float | None = None,
+        gain: float | None = None,
+        quality_gate: bool = False,
+    ) -> tuple[bytes, int]:
+        if self.model is None:
+            raise RuntimeError(self.error or "模型还没就绪")
+        spoken = text.strip()
+        if not spoken:
+            raise ValueError("text 不能为空")
+        lang = (language or DEFAULT_LANG).strip() or DEFAULT_LANG
+        rate = self.speed if speed is None else clamp_speed(speed, self.speed)
+        playing = bool(self.play) if allow_play is None else bool(self.play and allow_play)
+        if playing and quality_gate:
+            return self._speak_verified(spoken, voice, lang, rate, gain, expected_gen)
+        wav, sample_rate, first_ms, _ = self._synth(
+            spoken, voice, lang, rate, gain, expected_gen, playing
+        )
+        return wav_payload(wav, sample_rate), first_ms
 
 
 class NoiseBoard:
@@ -614,6 +861,10 @@ def make_handler(
                 self._deny()
                 return
             path = urlparse(self.path).path.rstrip("/") or "/"
+            # 异常日志会用到 turn/text：/v1/audio/speech 分支不赋 turn，别让日志自己抛
+            # UnboundLocalError 把真正的错误盖掉（客户端只看到连接被断开）。
+            turn = "-"
+            text = ""
             try:
                 body = self._read_json()
                 if path == "/v1/stop":
@@ -688,6 +939,22 @@ def make_handler(
                             gain = max(0.0, min(1.0, float(body.get("volume")) / 100.0))
                         except (TypeError, ValueError):
                             gain = None
+                    # 临时系统音量：回家问候要「出声前调好、出声后调回去」。
+                    # 只在 tmp_volume 与 play:true 同时给出时生效；等音频播完再还原，
+                    # 用 finally 兜住异常路径，避免音量卡在高位。
+                    tmp_volume = body.get("tmp_volume")
+                    do_tmp_volume = (
+                        tmp_volume is not None
+                        and bool(body.get("play"))
+                        and engine.speaker is not None
+                    )
+                    saved_volume = read_output_volume() if do_tmp_volume else None
+                    if do_tmp_volume and saved_volume is not None:
+                        try:
+                            write_output_volume(int(tmp_volume))
+                        except (OSError, subprocess.SubprocessError, ValueError):
+                            do_tmp_volume = False
+                            saved_volume = None
                     t0 = time.monotonic()
                     try:
                         wav, first_ms = engine.speak(
@@ -697,6 +964,9 @@ def make_handler(
                         allow_play=bool(body.get("play")),
                         speed=speed,
                         gain=gain,
+                        # verify=true：先合成、体检（时长是否合理）、合格才出声。
+                        # 播报类（新闻）用它挡住模型偶发的重复循环，代价是多等一两秒。
+                        quality_gate=bool(body.get("verify")),
                         )
                     except InterruptedError:
                         self._json(502, {"error": {"code": "stopped", "message": "已被 /v1/stop 打断"}})
@@ -712,10 +982,21 @@ def make_handler(
                         mime = "audio/pcm"
                     ms = max(0, int((time.monotonic() - t0) * 1000))
                     print(
-                        f"tts latency turn=openai stage=speech_done first_ms={first_ms} "
-                        f"ms={ms} bytes={len(payload)} chars={len(spoken)} fmt={fmt}",
+                        f"[t={time.time():.1f}] tts latency turn=openai stage=speech_done first_ms={first_ms} "
+                        f"ms={ms} bytes={len(payload)} chars={len(spoken)} fmt={fmt} "
+                        f"verify={int(bool(body.get('verify')))} play={int(bool(body.get('play')))}",
                         flush=True,
                     )
+                    # 等喇叭把这段真正播完，再把系统音量还原到出声前的值。
+                    # drain_event 在缓冲耗尽时被 callback set；最多等 60 秒兜底。
+                    if do_tmp_volume and saved_volume is not None:
+                        try:
+                            engine.speaker.drain_event.wait(timeout=60)
+                        finally:
+                            try:
+                                write_output_volume(saved_volume)
+                            except (OSError, subprocess.SubprocessError, ValueError):
+                                pass
                     self.send_response(200)
                     self.send_header("Content-Type", mime)
                     self.send_header("Content-Length", str(len(payload)))
@@ -776,6 +1057,13 @@ def make_handler(
                 self._json(400, {"error": {"code": "bad_request", "message": str(exc)}})
                 return
             except Exception as exc:  # noqa: BLE001
+                # 先落日志再回响应：客户端提前断开时 _json 会撞 BrokenPipe，
+                # 原来的 traceback 会把真正的错误盖掉，线上只能看到 502。
+                print(
+                    f"tts speak turn={turn} error={type(exc).__name__}: {exc} "
+                    f"chars={len(text.strip())}",
+                    flush=True,
+                )
                 self._json(502, {"error": {"code": "tts_error", "message": str(exc)}})
                 return
             ms = max(0, int((time.monotonic() - t0) * 1000))
@@ -951,3 +1239,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+# tmp_volume_support_v1

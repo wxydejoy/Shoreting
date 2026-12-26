@@ -36,8 +36,8 @@ class FakeEngine:
     def ready(self) -> bool:
         return self.ready_flag
 
-    def speak(self, text, voice, language, expected_gen=None, allow_play=None, speed=None):
-        self.calls.append({"text": text, "voice": voice, "language": language, "allow_play": allow_play, "speed": speed})
+    def speak(self, text, voice, language, expected_gen=None, allow_play=None, speed=None, gain=None, quality_gate=False):
+        self.calls.append({"text": text, "voice": voice, "language": language, "allow_play": allow_play, "speed": speed, "gain": gain, "quality_gate": quality_gate})
         if self.interrupt:
             raise InterruptedError("stopped")
         return WAV_FIXTURE, 123
@@ -112,7 +112,7 @@ class EndpointTest(unittest.TestCase):
         self.assertEqual(json.loads(payload)["error"]["code"], "bad_request")
 
     def test_unsupported_format_rejected(self):
-        status, _, payload = self.request({"input": "你好", "response_format": "mp3"})
+        status, _, payload = self.request({"input": "你好", "response_format": "flac"})
         self.assertEqual(status, 400)
         self.assertEqual(json.loads(payload)["error"]["code"], "unsupported_format")
 
