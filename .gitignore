@@ -38,3 +38,8 @@ android/app/src/main/assets/voiceprint/*.onnx
 hub/_revision.txt
 hub/hub.yaml.*-bak
 *.tsbuildinfo
+
+# 备份与运行时杂物
+companion/tts/server.py.bak*
+companion/llm/
+console/*.log
