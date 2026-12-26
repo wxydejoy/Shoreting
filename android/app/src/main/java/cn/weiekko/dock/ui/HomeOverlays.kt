@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.HelpOutline
@@ -41,6 +41,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -55,7 +56,7 @@ import cn.weiekko.dock.voice.ConversationBus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
-/** 主屏最上面那层浮层：护暗、字幕、镜像、访客角标、睡眠黑幕、听写胶囊。 */
+/** 主屏最上面那层浮层：护暗、语音字幕与状态、访客角标、睡眠黑幕。 */
 @Composable
 internal fun BoxScope.ScreenOverlays(
     state: DockUiState,
@@ -73,13 +74,15 @@ internal fun BoxScope.ScreenOverlays(
         )
     }
 
+    // 正文（她说的话 / 报错）：听写与「在想」时这里没有正文，各自出状态行。
     val captionText = when {
         state.hubSleeping || voiceListening -> null
-        state.companionBusy -> "在想…"
+        state.companionBusy -> null
         !state.companionError.isNullOrBlank() -> state.companionError
         !state.companionReply.isNullOrBlank() -> state.companionReply
         else -> null
     }
+    val thinking = state.companionBusy && !state.hubSleeping && !voiceListening
     // 免唤醒窗状态只在「她话说完了、窗口真开着、当前没在听写」时亮：
     // 在等什么（接话 / 回答 / 确认）由 hub 的 listen.kind 决定。
     val followUp = state.conversationOpen &&
@@ -87,29 +90,34 @@ internal fun BoxScope.ScreenOverlays(
         !voiceListening &&
         !state.companionBusy &&
         state.companionError.isNullOrBlank()
+    val voiceVisible = !state.hubSleeping && (voiceListening || thinking || captionText != null || followUp)
 
-    // 语音这一路全堆在左下角：字幕在上，状态/听写胶囊贴底，位置不跳。
-    Column(
-        modifier = Modifier
-            .align(Alignment.BottomStart)
-            .padding(start = 20.dp, bottom = 16.dp, end = 80.dp)
-            .zIndex(30f),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (captionText != null) {
-            CompanionCaption(
-                text = captionText,
-                modifier = Modifier.fillMaxWidth(0.46f),
-            )
-        }
-        if (voiceListening) {
-            LiveWakeListeningChip(voice = voice)
-        } else if (followUp) {
-            FollowUpStatusChip(
-                fromMs = state.conversationFrom,
-                untilMs = state.conversationUntil,
-                waitKind = state.conversationWait,
-            )
+    // 语音这一路统一成左下角一块：正文在上、状态行在下，全是裸字（跟时钟/日期同一套排版），
+    // 不再「字幕裸字 + 胶囊描边框」两种风格拼在一起；位置固定，状态切换不跳。
+    if (voiceVisible) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 20.dp, bottom = 16.dp, end = 80.dp)
+                .zIndex(30f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (voiceListening) {
+                LiveListeningVoice(voice)
+            } else {
+                if (captionText != null) {
+                    VoiceLine(captionText, modifier = Modifier.fillMaxWidth(0.46f))
+                }
+                if (thinking) {
+                    VoiceStatus(label = "在想…", icon = null, dot = true)
+                } else if (followUp) {
+                    VoiceFollowUpStatus(
+                        fromMs = state.conversationFrom,
+                        untilMs = state.conversationUntil,
+                        waitKind = state.conversationWait,
+                    )
+                }
+            }
         }
     }
 
@@ -134,13 +142,20 @@ internal fun BoxScope.ScreenOverlays(
     }
 }
 
+/**
+ * 语音这一路共用一套排版：跟时钟/日期一样全是裸字 + 阴影，不套描边胶囊。
+ * 主屏其它信息都是「壁纸上的白字」，只有语音那块包一层框，看着像两个软件拼的。
+ */
+
+/**
+ * 正文：她说的话 / 听写原文 / 报错。
+ * 跟日期同一档（TypeLook.contentSize），轻重靠透明度分，别写死 14sp。
+ */
 @Composable
-private fun CompanionCaption(
+private fun VoiceLine(
     text: String,
     modifier: Modifier = Modifier,
 ) {
-    // 字幕跟日期同一档（TypeLook.contentSize），别写死 14sp：
-    // 否则把「磁贴字」调小之后，日期反而比她说的话还大，层级就反了。
     val type = LocalTypeLook.current
     Text(
         text,
@@ -178,83 +193,116 @@ private fun GuestBadge(
     }
 }
 
-/** ASR 半句只在这里收，只有这颗胶囊随它重组。 */
+/**
+ * 状态行：呼吸的小图标（麦克风 / 问号 / 小圆点）+ 一句话说明现在在干嘛，
+ * 有倒计时时下方带一条细线。字号用日期那一档（metaSize），与正文差一档主次分明。
+ * 只有这一行按 150ms 自刷新，主屏别的部分不跟着重组。
+ */
 @Composable
-private fun LiveWakeListeningChip(
-    voice: StateFlow<VoiceState>,
+private fun VoiceStatus(
+    label: String,
     modifier: Modifier = Modifier,
-) {
-    val state by voice.collectAsStateWithLifecycle()
-    WakeListeningChip(text = state.text, settled = state.settled, modifier = modifier)
-}
-
-@Composable
-private fun WakeListeningChip(
-    text: String,
-    settled: Boolean,
-    modifier: Modifier = Modifier,
+    icon: ImageVector? = Icons.Outlined.Mic,
+    dot: Boolean = false,
+    progress: Float? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val type = LocalTypeLook.current
-    val family = type.font.toFamily()
-    val size = type.chipSize
-    val infinite = rememberInfiniteTransition(label = "wake")
-    val pulse = infinite.animateFloat(
+    val infinite = rememberInfiniteTransition(label = "voiceStatus")
+    val pulse by infinite.animateFloat(
         initialValue = 0.45f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(700),
+            animation = tween(900),
             repeatMode = RepeatMode.Reverse,
         ),
-        label = "pulse",
+        label = "voiceStatusPulse",
     )
-    TilePanel(
-        modifier = modifier.widthIn(max = 280.dp),
-        highlighted = !settled,
-    ) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                Icons.Outlined.Mic,
-                contentDescription = null,
-                tint = colors.primary.copy(
-                    alpha = if (settled) 0.55f else 0.50f + pulse.value * 0.50f,
-                ),
-                modifier = Modifier.size(18.dp),
-            )
+            when {
+                dot -> Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(colors.primary.copy(alpha = 0.45f + 0.55f * pulse)),
+                )
+                icon != null -> Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = colors.primary.copy(alpha = 0.45f + 0.55f * pulse),
+                    modifier = Modifier.size(14.dp),
+                )
+            }
             Text(
-                text.ifBlank { if (settled) "没听清" else "在听" },
-                color = Color.White,
-                fontFamily = family,
-                fontSize = size.sp,
+                label,
+                color = Color.White.copy(alpha = 0.76f),
+                fontFamily = type.font.toFamily(),
+                fontSize = type.metaSize.sp,
                 fontWeight = FontWeight.Medium,
-                maxLines = 2,
+                letterSpacing = 0.3.sp,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = TextStyle(shadow = StatShadow),
             )
         }
+        if (progress != null) {
+            Box(
+                modifier = Modifier
+                    .width(132.dp)
+                    .height(2.dp)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(Color.White.copy(alpha = 0.14f)),
+            ) {
+                if (progress > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress)
+                            .height(2.dp)
+                            .background(colors.primary.copy(alpha = 0.88f)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 听写中：上面出 ASR 原句，下面的状态行呼吸；只有它跟语音流重组。 */
+@Composable
+private fun LiveListeningVoice(
+    voice: StateFlow<VoiceState>,
+    modifier: Modifier = Modifier,
+) {
+    val state by voice.collectAsStateWithLifecycle()
+    val blank = state.text.isBlank()
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (!blank) {
+            VoiceLine(state.text, modifier = Modifier.fillMaxWidth(0.46f))
+        }
+        VoiceStatus(
+            label = if (state.settled && blank) "没听清" else "在听",
+            icon = Icons.Outlined.Mic,
+        )
     }
 }
 
 /**
- * 免唤醒窗的「轮到你了」状态胶囊：她说完一句后窗口开着时贴在左下角，
- * 写清楚现在在等什么（接话 / 回答 / 确认），底部细条走完就关窗。
- * 只有这颗胶囊按 200ms 自刷新，主屏其他部分不跟着重组。
+ * 免唤醒窗的「轮到你了」状态行：她说完后窗口开着时贴在左下角正文下方，
+ * 写清楚现在在等什么（接话 / 回答 / 确认），细线走完就关窗。
  */
 @Composable
-private fun FollowUpStatusChip(
+private fun VoiceFollowUpStatus(
     fromMs: Long,
     untilMs: Long,
     waitKind: String?,
-    modifier: Modifier = Modifier,
 ) {
     val now by produceState(SystemClock.elapsedRealtime(), fromMs, untilMs) {
         while (true) {
             value = SystemClock.elapsedRealtime()
-            delay(200)
+            delay(150)
         }
     }
     val span = untilMs - fromMs
@@ -262,69 +310,17 @@ private fun FollowUpStatusChip(
     // 她的 TTS 比她字数估的久时，抑制窗还压着（服务端 bypass 同样拦住），
     // 这时窗口还不算开，别亮「在听」骗人。
     if (ConversationBus.speaking(now)) return
-    val fraction = ((untilMs - now).toFloat() / span.toFloat()).coerceIn(0f, 1f)
-    val colors = MaterialTheme.colorScheme
-    val type = LocalTypeLook.current
-    val family = type.font.toFamily()
-    val size = type.chipSize
     val waiting = waitKind == "confirm" || waitKind == "clarify"
     val label = when (waitKind) {
         "confirm" -> "在等你确认 · 说「确认」"
         "clarify" -> "在等你回答"
         else -> "在听 · 直接说"
     }
-    val infinite = rememberInfiniteTransition(label = "followup")
-    val pulse = infinite.animateFloat(
-        initialValue = 0.50f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "followupPulse",
+    VoiceStatus(
+        label = label,
+        icon = if (waiting) Icons.Outlined.HelpOutline else Icons.Outlined.Mic,
+        progress = ((untilMs - now).toFloat() / span.toFloat()).coerceIn(0f, 1f),
     )
-    TilePanel(
-        modifier = modifier.widthIn(max = 320.dp),
-        highlighted = true,
-    ) {
-        Column {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    if (waiting) Icons.Outlined.HelpOutline else Icons.Outlined.Mic,
-                    contentDescription = null,
-                    tint = colors.primary.copy(alpha = 0.55f + pulse.value * 0.45f),
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    label,
-                    color = Color.White,
-                    fontFamily = family,
-                    fontSize = size.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = TextStyle(shadow = StatShadow),
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .background(Color.White.copy(alpha = 0.10f)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(fraction)
-                        .height(2.dp)
-                        .background(colors.primary.copy(alpha = 0.85f)),
-                )
-            }
-        }
-    }
 }
 
 /** 番茄钟细环（F9）：倒计时走环、正计时满环，中间是时间。 */
