@@ -22,8 +22,6 @@ import androidx.core.content.ContextCompat
 import cn.weiekko.dock.MainActivity
 import java.io.File
 import cn.weiekko.dock.R
-import com.k2fsa.sherpa.onnx.KeywordSpotter
-import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineRecognizer
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
@@ -44,7 +42,8 @@ class WakeWordService : Service() {
     @Volatile
     private var capturing = false
     private var recordThread: Thread? = null
-    private var kws: KeywordSpotter? = null
+    /** 唤醒解码器：同一个 3.3M 小模型自由解码成拼音串，见 [WakePhrase]。 */
+    private var kws: OnlineRecognizer? = null
     private var kwsStream: OnlineStream? = null
     private var asrLoader: Thread? = null
     @Volatile
@@ -179,9 +178,9 @@ class WakeWordService : Service() {
     }
 
     private fun listen() {
-        val spotter = KeywordSpotter(
+        val spotter = OnlineRecognizer(
             assetManager = assets,
-            config = KeywordSpotterConfig(
+            config = OnlineRecognizerConfig(
                 featConfig = getFeatureConfig(SAMPLE_RATE, 80),
                 modelConfig = OnlineModelConfig(
                     transducer = OnlineTransducerModelConfig(
@@ -194,15 +193,18 @@ class WakeWordService : Service() {
                     debug = false,
                     provider = "cpu",
                     modelType = "zipformer2",
+                    modelingUnit = "ppinyin",
                 ),
-                keywordsFile = WakeKeywords.KEYWORDS_FILE,
-                keywordsScore = 1.8f,
-                keywordsThreshold = 0.25f,
-                numTrailingBlanks = 2,
+                enableEndpoint = false,
+                // 关键词图（KeywordSpotter）要求带调声韵母逐 token 精确命中，
+                // 快语速/随意口语的吞音变调直接对不上；自由解码 + 去调模糊匹配
+                // 才吃得下（见 WakePhrase）。同一个模型，算力开销相当。
+                decodingMethod = "greedy_search",
+                maxActivePaths = 1,
             ),
         )
         kws = spotter
-        val wakeStream = spotter.createStream(WakeKeywords.STREAM)
+        val wakeStream = spotter.createStream()
         kwsStream = wakeStream
         speechVad = SpeechVad.create(assets)
         // ASR 模型比唤醒词大一个量级，加载要几百毫秒。原来是在这里同步加载，
@@ -337,7 +339,7 @@ class WakeWordService : Service() {
      * 墙钟会虚报一句已经说了多久，把尾静音判定提前触发、半句话被截断。
      */
     private fun decodeLoop(
-        spotter: KeywordSpotter,
+        spotter: OnlineRecognizer,
         wakeStream: OnlineStream,
         queue: AudioChunkQueue,
     ) {
@@ -352,6 +354,7 @@ class WakeWordService : Service() {
         var bargeMs = 0L
         var partial = StablePartial()
         var kwsTraceAt = 0L
+        var wakeText = ""
 
         while (running) {
             if (micGap) {
@@ -367,6 +370,7 @@ class WakeWordService : Service() {
                     emitTranscript("", settled = true)
                 }
                 spotter.reset(wakeStream)
+                wakeText = ""
                 speechVad?.reset()
                 turnGate = VadTurnGate()
             }
@@ -507,6 +511,7 @@ class WakeWordService : Service() {
                     )
                     lastDetectAt = SystemClock.elapsedRealtime()
                     spotter.reset(wakeStream)
+                    wakeText = ""
                 }
             } else {
                 // 这一帧的音量算一次，门限和诊断都用它
@@ -545,42 +550,54 @@ class WakeWordService : Service() {
                     bargeMs = 0L
                 }
                 if (!capturing) {
-                    // B2：她正在说话（对话回复或朗读）时，kws 别把 Mini 喇叭里
-                    // 她自己的声音当成唤醒词——整段不喂波形、顺手 reset。
-                    // 插话（F2）走上面的 RMS 闸，跟这儿不搭界。
+                    // B2：她正在说话（对话回复或朗读）时，别把 Mini 喇叭里她自己的
+                    // 声音当成唤醒词——整段不喂波形、顺手 reset；插话（F2）走上面的
+                    // RMS 闸，跟这儿不搭界。
                     if (ConversationBus.speaking(now)) {
                         spotter.reset(wakeStream)
+                        wakeText = ""
                     } else {
                         wakeStream.acceptWaveform(samples, SAMPLE_RATE)
                         while (spotter.isReady(wakeStream)) {
                             spotter.decode(wakeStream)
-                            val result = spotter.getResult(wakeStream)
-                            val keyword = result.keyword
-                            if (keyword.isBlank()) {
-                                // 诊断：`adb shell setprop log.tag.WakeWord DEBUG` 后每 5 秒
-                                // 报一次 KWS 听到了什么 + 对话窗/抑制窗状态，用来区分
-                                // 「麦克风没声音」「没命中关键词」「免唤醒窗没开」——
-                                // 这几种在用户看来都是「喊了没反应」。
-                                if (now - kwsTraceAt >= KWS_TRACE_MS && Log.isLoggable(TAG, Log.DEBUG)) {
-                                    kwsTraceAt = now
-                                    Log.d(
-                                        TAG,
-                                        "kws listening rms=${audioRms(samples)} " +
-                                            "noise=${micGate.noiseFloor} gate=${micGate.speechRms} " +
-                                            "tokens=${result.tokens.size} " +
-                                            "bypass=${ConversationBus.bypass(now)} " +
-                                            "speaking=${ConversationBus.speaking(now)}",
-                                    )
-                                }
-                                continue
-                            }
-                            if (now - lastDetectAt < COOLDOWN_MS) {
+                            val text = spotter.getResult(wakeStream).text
+                            if (text.length > WAKE_TEXT_MAX) {
+                                // 攒了太多没人认领的话（电视/聊天）：清流重来，
+                                // 别在很早以前的前缀里翻唤醒词。
                                 spotter.reset(wakeStream)
+                                wakeText = ""
                                 continue
                             }
-                            lastDetectAt = now
-                            spotter.reset(wakeStream)
-                            onDetected(keyword)
+                            if (text.isNotEmpty() && text != wakeText) {
+                                wakeText = text
+                                if (WakePhrase.matches(text)) {
+                                    if (now - lastDetectAt < COOLDOWN_MS) {
+                                        spotter.reset(wakeStream)
+                                        wakeText = ""
+                                        continue
+                                    }
+                                    lastDetectAt = now
+                                    Log.i(TAG, "wake phrase in: ${text.takeLast(WAKE_TEXT_MAX)}")
+                                    spotter.reset(wakeStream)
+                                    wakeText = ""
+                                    onDetected(WakePhrase.DISPLAY)
+                                    continue
+                                }
+                            }
+                            // 诊断：`adb shell setprop log.tag.WakeWord DEBUG` 后每 5 秒
+                            // 报一次唤醒解码听到的拼音尾巴 + 音量门/对话窗状态，用来区分
+                            // 「麦克风没声音」「听到了什么」「免唤醒窗没开」。
+                            if (now - kwsTraceAt >= KWS_TRACE_MS && Log.isLoggable(TAG, Log.DEBUG)) {
+                                kwsTraceAt = now
+                                Log.d(
+                                    TAG,
+                                    "wake asr tail=…${wakeText.takeLast(24)} " +
+                                        "rms=${audioRms(samples)} " +
+                                        "noise=${micGate.noiseFloor} gate=${micGate.speechRms} " +
+                                        "bypass=${ConversationBus.bypass(now)} " +
+                                        "speaking=${ConversationBus.speaking(now)}",
+                                )
+                            }
                         }
                     }
                 }
@@ -909,8 +926,11 @@ class WakeWordService : Service() {
         private const val SAMPLE_RATE = 16_000
         private const val COOLDOWN_MS = 1_000L
 
-        /** KWS 诊断日志的间隔，只在 log.tag.WakeWord=DEBUG 时打。 */
+        /** 唤醒解码诊断日志的间隔，只在 log.tag.WakeWord=DEBUG 时打。 */
         private const val KWS_TRACE_MS = 5_000L
+
+        /** 唤醒拼音串攒到这么长还没命中就清流：唤醒词最长 11 个字母，48 足够容纳前后话。 */
+        private const val WAKE_TEXT_MAX = 48
         private const val CHIME_SKIP_MS = 500L
         private const val VAD_TRIGGER_MS = 300L
         // 「免唤醒窗内开始听 / 插话」的音量门不再写死：固定 0.08 / 0.112 是按
